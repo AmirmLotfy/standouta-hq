@@ -113,3 +113,31 @@ export async function digest() {
   }
   return n;
 }
+
+/** Daily: overdue invoices, quotes about to expire, and approvals waiting on Amir. Each document is flagged once a day at most. */
+export async function docReminders() {
+  const { notify } = await import("@/lib/push");
+  const { clientWatchers, logDoc } = await import("@/lib/biz");
+  const due = await q<{ id: string; kind: string; number: string; title: string; client_id: string | null; created_by: string | null; client: string | null; why: string }>(`
+    select d.id, d.kind, d.number, d.title, d.client_id, d.created_by, c.name client,
+      case when d.kind = 'invoice' then 'overdue' else 'expiring' end why
+    from docs d left join clients c on c.id = d.client_id
+    where not d.is_template and (
+      (d.kind = 'invoice' and d.status in ('sent','viewed','partial') and d.due_date < current_date)
+      or (d.kind = 'quote' and d.status in ('sent','viewed') and d.due_date between current_date and current_date + 2))
+    and not exists (select 1 from doc_events e where e.doc_id = d.id and e.kind = 'reminder' and e.created_at > now() - interval '20 hours')`);
+  for (const d of due) {
+    await notify(await clientWatchers(d.client_id, [d.created_by]), "clients", {
+      title: d.why === "overdue" ? `${d.number} is overdue` : `${d.number} expires soon`,
+      body: `${d.client ?? "Client"}: ${d.title}${d.why === "overdue" ? ". Send a reminder or record the payment." : ". Follow up before it lapses."}`,
+      url: `/docs/${d.id}`, tag: `doc-${d.id}`,
+    });
+    await logDoc(d.id, "reminder", null, d.why === "overdue" ? "Overdue reminder to the team" : "Expiry reminder to the team");
+  }
+  const pending = await q<{ n: number }>("select count(*)::int n from docs where approval_status = 'pending' and not is_template");
+  if (pending[0]?.n) {
+    const owners = (await q<{ user_id: string }>("select user_id from members where is_active and role = 'owner'")).map((x) => x.user_id);
+    await notify(owners, "clients", { title: `${pending[0].n} document${pending[0].n > 1 ? "s" : ""} waiting for your approval`, body: "Nouran can send them once you approve.", url: "/docs?status=draft", tag: "approvals" });
+  }
+  return { reminded: due.length, pending: pending[0]?.n ?? 0 };
+}

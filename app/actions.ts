@@ -352,87 +352,6 @@ export async function setProjectStatus(id: string, status: string) {
   revalidatePath("/clients");
 }
 
-// ---------- Quotes & contracts ----------
-type QuoteItem = { name: string; description?: string; qty: number; price: number };
-type QuoteIn = { id?: string; prospect_id: string | null; title: string; currency: string; items: QuoteItem[]; discount: number; vat_pct: number; notes?: string; language: string; valid_until?: string | null };
-export async function saveQuote(payload: QuoteIn): Promise<Result<string>> {
-  try { return { ok: true, data: await saveQuoteInner(payload) }; } catch (e) { return fail(e); }
-}
-async function saveQuoteInner(payload: QuoteIn) {
-  const me = await getMe();
-  const vals = [payload.prospect_id || null, payload.title, payload.currency, JSON.stringify(payload.items), payload.discount || 0, payload.vat_pct ?? 15, payload.notes ?? null, payload.language, payload.valid_until || null];
-  if (payload.id) {
-    const ex = await one<{ created_by: string }>("select created_by from quotes where id = $1", [payload.id]);
-    if (!isLead(me.role) && ex?.created_by !== me.user_id) throw new Error("Not your quote");
-    await q("update quotes set prospect_id=$2,title=$3,currency=$4,items=$5,discount=$6,vat_pct=$7,notes=$8,language=$9,valid_until=$10 where id=$1", [payload.id, ...vals]);
-    revalidatePath("/docs");
-    return payload.id;
-  }
-  const r = await one<{ id: string }>("insert into quotes (prospect_id,title,currency,items,discount,vat_pct,notes,language,valid_until,created_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id", [...vals, me.user_id]);
-  revalidatePath("/docs");
-  return r!.id;
-}
-export async function setDocStatus(table: "quotes" | "contracts", id: string, status: string) {
-  const me = await getMe();
-  const t = table === "quotes" ? "quotes" : "contracts";
-  const ex = await one<{ created_by: string; prospect_id: string | null }>(`select created_by, prospect_id from ${t} where id = $1`, [id]);
-  if (!ex || (!isLead(me.role) && ex.created_by !== me.user_id)) throw new Error("Not yours to change");
-  await q(`update ${t} set status = $2 ${t === "contracts" ? ", sent_at = case when $2 = 'sent' then now() else sent_at end" : ""} where id = $1`, [id, status]);
-  if (t === "quotes" && status === "sent" && ex.prospect_id) {
-    const r = await one("update prospects set stage = 'proposal' where id = $1 and stage in ('new','researched','contacted','follow_up','replied','meeting','no_reply') returning id", [ex.prospect_id]);
-    if (r) await log(ex.prospect_id, me.user_id, "proposal", await points("proposal"));
-    back(ex.prospect_id);
-  }
-  if (status === "accepted" || status === "signed") {
-    if (ex.prospect_id) {
-      const r = await one<{ company: string }>("update prospects set stage = 'won' where id = $1 and stage <> 'won' returning company", [ex.prospect_id]);
-      if (r) {
-        await log(ex.prospect_id, me.user_id, "won", await points("won"));
-        const team = await q<{ user_id: string }>("select user_id from members where is_active and user_id <> $1", [me.user_id]);
-        await notify(team.map((t) => t.user_id), "wins", { title: `${r.company} said yes`, body: `${me.full_name.split(" ")[0]} won it. +${await points("won")} points.`, url: `/prospects/${ex.prospect_id}` });
-      }
-      back(ex.prospect_id);
-    }
-  }
-  revalidatePath("/docs");
-}
-export async function createContract(f: FormData) {
-  const me = await getMe();
-  const t = await one("select * from contract_templates where id = $1", [s(f, "template_id")]);
-  if (!t) throw new Error("Pick a template");
-  const p = s(f, "prospect_id") ? await one("select * from prospects where id = $1", [s(f, "prospect_id")]) : null;
-  const qt = s(f, "quote_id") ? await one("select * from quotes where id = $1", [s(f, "quote_id")]) : null;
-  const items = (qt?.items ?? []) as QuoteItem[];
-  const sub = items.reduce((a, i) => a + i.qty * i.price, 0) - Number(qt?.discount ?? 0);
-  const total = sub * (1 + Number(qt?.vat_pct ?? 0) / 100);
-  const vars: Record<string, string> = {
-    client_name: s(f, "client_legal_name") ?? p?.company ?? "", client_address: s(f, "client_address") ?? "", client_rep: s(f, "client_rep") ?? "",
-    date: new Date().toLocaleDateString("en-GB", { timeZone: "Africa/Cairo" }),
-    scope: items.map((i) => `- ${i.name}${i.description ? `: ${i.description}` : ""} (x${i.qty})`).join("\n") || s(f, "scope") || "",
-    total: qt ? `${total.toLocaleString("en", { maximumFractionDigits: 2 })} ${qt.currency}` : s(f, "total") ?? "",
-    start_date: s(f, "start_date") ?? "", duration: s(f, "duration") ?? "", payment_terms: s(f, "payment_terms") ?? "50% on signing, 50% on delivery",
-  };
-  const body = String(t.body).replace(/{{\s*(\w+)\s*}}/g, (_m: string, k: string) => vars[k] || `{{${k}}}`);
-  const r = await one<{ id: string }>("insert into contracts (title, body, template_id, prospect_id, quote_id, created_by) values ($1,$2,$3,$4,$5,$6) returning id",
-    [s(f, "title") ?? `${t.name} · ${vars.client_name}`, body, t.id, p?.id ?? null, qt?.id ?? null, me.user_id]);
-  redirect(`/docs/contract/${r!.id}`);
-}
-export async function saveContractBody(id: string, f: FormData) {
-  const me = await getMe();
-  const ex = await one<{ created_by: string }>("select created_by from contracts where id = $1", [id]);
-  if (!isLead(me.role) && ex?.created_by !== me.user_id) throw new Error("Not yours to change");
-  await q("update contracts set body = $2, title = $3 where id = $1", [id, s(f, "body"), s(f, "title")]);
-  revalidatePath(`/docs/contract/${id}`);
-}
-export async function saveTemplate(f: FormData) {
-  const me = await getMe();
-  if (!isLead(me.role)) throw new Error("Only Amir or Nouran edit templates.");
-  const id = s(f, "id");
-  if (id) await q("update contract_templates set name=$2, language=$3, body=$4 where id=$1", [id, s(f, "name"), s(f, "language") ?? "en", s(f, "body")]);
-  else await q("insert into contract_templates (name, language, body) values ($1,$2,$3)", [s(f, "name"), s(f, "language") ?? "en", s(f, "body")]);
-  revalidatePath("/docs");
-}
-
 // ---------- Money ----------
 export async function saveQuarter(f: FormData) {
   const me = await getMe();
@@ -538,7 +457,7 @@ export async function sendTestPush(): Promise<Result<number>> {
 }
 export async function saveNotifyPrefs(prefs: Partial<Record<NotifyKind, boolean>>) {
   const me = await getMe();
-  const keys: NotifyKind[] = ["replies", "tasks", "meetings", "followups", "wins", "digest"];
+  const keys: NotifyKind[] = ["replies", "tasks", "meetings", "followups", "wins", "digest", "clients"];
   const clean = Object.fromEntries(keys.map((k) => [k, prefs[k] !== false]));
   await q("update members set notify = $2 where user_id = $1", [me.user_id, clean]);
   revalidatePath("/settings");

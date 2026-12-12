@@ -17,17 +17,22 @@ async function boxFor(from: string): Promise<Mailbox | null> {
 }
 const transport = (b: Mailbox) => nodemailer.createTransport({ host: b.smtp, port: 465, secure: true, auth: { user: b.user, pass: b.pass } });
 
-export async function sendMail(opts: { from: string; fromName: string; to: string; cc?: string | null; subject: string; text: string; inReplyTo?: string | null; rtl?: boolean }) {
+export async function sendMail(opts: { from: string; fromName: string; to: string; cc?: string | null; subject: string; text: string; inReplyTo?: string | null; rtl?: boolean; cta?: { url: string; label: string } | null; bcc?: string | null }) {
   const box = await boxFor(opts.from);
   if (!box) throw new Error("Email isn't connected yet. Amir needs to add the Zoho app password on the Connections page.");
   const t = transport(box);
-  const html = `<div dir="${opts.rtl ? "rtl" : "ltr"}" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;white-space:pre-wrap">${escapeHtml(opts.text)}</div>`;
+  const button = opts.cta
+    ? `<p style="margin:22px 0"><a href="${escapeHtml(opts.cta.url)}" style="background:#e5f06a;color:#20211f;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:999px;display:inline-block">${escapeHtml(opts.cta.label)}</a></p><p style="font-size:12px;color:#777">${escapeHtml(opts.cta.url)}</p>`
+    : "";
+  const html = `<div dir="${opts.rtl ? "rtl" : "ltr"}" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6"><div style="white-space:pre-wrap">${escapeHtml(opts.text)}</div>${button}</div>`;
+  const text = opts.cta ? `${opts.text}\n\n${opts.cta.label}: ${opts.cta.url}` : opts.text;
   const info = await t.sendMail({
     from: { name: opts.fromName, address: opts.from },
     to: opts.to,
     cc: opts.cc || undefined,
+    bcc: opts.bcc || undefined,
     subject: opts.subject,
-    text: opts.text,
+    text,
     html,
     inReplyTo: opts.inReplyTo || undefined,
     references: opts.inReplyTo || undefined,
@@ -35,14 +40,24 @@ export async function sendMail(opts: { from: string; fromName: string; to: strin
   return info.messageId as string;
 }
 
-/** System mail (invites, password links). Sent from SYSTEM_FROM, default hello@standouta.com. */
-export async function sendSystemMail(opts: { to: string; subject: string; text: string }) {
+/** System mail (invites, password links, client updates). Sent from SYSTEM_FROM, default hello@standouta.com, through the owner mailbox. */
+export async function sendSystemMail(opts: { to: string; subject: string; text: string; fromName?: string; replyTo?: string | null; rtl?: boolean; cta?: { url: string; label: string } | null }) {
   const from = process.env.SYSTEM_FROM ?? "hello@standouta.com";
   const c = await getConfig();
   const box = c.owner ?? c.team;
-  if (!box) throw new Error("Email isn't connected yet, so the invite couldn't be sent. Add a Zoho mailbox on the Connections page first.");
-  const t = transport(box);
-  await t.sendMail({ from: { name: "Standouta HQ", address: from }, to: opts.to, subject: opts.subject, text: opts.text });
+  if (!box) throw new Error("Email isn't connected yet, so the message couldn't be sent. Add a Zoho mailbox on the Connections page first.");
+  const button = opts.cta
+    ? `<p style="margin:22px 0"><a href="${escapeHtml(opts.cta.url)}" style="background:#e5f06a;color:#20211f;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:999px;display:inline-block">${escapeHtml(opts.cta.label)}</a></p>`
+    : "";
+  const html = `<div dir="${opts.rtl ? "rtl" : "ltr"}" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6"><div style="white-space:pre-wrap">${escapeHtml(opts.text)}</div>${button}</div>`;
+  await transport(box).sendMail({
+    from: { name: opts.fromName ?? "Standouta", address: from },
+    replyTo: opts.replyTo || undefined,
+    to: opts.to,
+    subject: opts.subject,
+    text: opts.cta ? `${opts.text}\n\n${opts.cta.label}: ${opts.cta.url}` : opts.text,
+    html,
+  });
 }
 
 export type Incoming = { messageId: string; inReplyTo?: string; from: string; to: string; subject: string; text: string; date: Date };

@@ -12,7 +12,7 @@ const ITEMS = [
   { href: "/tasks", label: "Tasks", icon: CheckSquare },
   { href: "/calendar", label: "Calendar", icon: CalendarDays },
   { href: "/clients", label: "Clients", icon: Briefcase },
-  { href: "/docs", label: "Quotes & contracts", icon: FileText },
+  { href: "/docs", label: "Quotes & invoices", icon: FileText },
   { href: "/money", label: "Money & KPIs", icon: Wallet },
   { href: "/team", label: "Team", icon: Users, lead: true },
   { href: "/connections", label: "Connections", icon: Plug, owner: true },

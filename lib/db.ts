@@ -1,4 +1,7 @@
-import { Pool, type QueryResultRow } from "pg";
+import { Pool, types, type QueryResultRow } from "pg";
+
+// Plain DATE columns come back as "YYYY-MM-DD" strings, so a date never shifts with the server's time zone.
+types.setTypeParser(1082, (v: string) => v);
 
 // One pool per server instance. Uses the direct (unpooled) Neon URL so search_path can be set as a startup option.
 const g = globalThis as unknown as { __hqPool?: Pool };

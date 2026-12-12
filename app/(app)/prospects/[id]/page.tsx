@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ExternalLink, Globe, Briefcase as Linkedin, Phone, Mail, ArrowLeft, MessageCircle } from "lucide-react";
+import { ExternalLink, Globe, Briefcase as Linkedin, Phone, Mail, ArrowLeft, MessageCircle, Building2, FileText } from "lucide-react";
+import { NewDoc } from "@/components/new-doc";
+import { templateLists } from "@/lib/biz";
 import { getMe, isLead } from "@/lib/me";
 import { q, one } from "@/lib/db";
 import { members, settings, emailScope, taskScope } from "@/lib/data";
@@ -38,6 +40,9 @@ export default async function ProspectPage({ params, searchParams }: { params: P
   const canEdit = isLead(me.role) || !p.owner_id || p.owner_id === me.user_id;
   const defaultTo = contacts.find((c) => c.email)?.email ?? p.emails?.[0] ?? "";
   const saved = (await q<{ ai_model: string; subject: string; body: string }>("select ai_model, subject, body from emails where prospect_id = $1 and status = 'draft' and ai_model like 'earlier-app:%' order by ai_model desc", [id])).map((d) => ({ lang: d.ai_model.split(":")[1], subject: d.subject, body: d.body }));
+  const client = await one<{ id: string; status: string }>("select id, status from clients where prospect_id = $1", [id]);
+  const docsFor = client ? await q<{ id: string; kind: string; number: string; status: string; title: string }>("select id, kind, number, status, title from docs where client_id = $1 and not is_template order by created_at desc limit 5", [client.id]) : [];
+  const lists = isLead(me.role) ? await templateLists() : null;
   const sent = emails.filter((e) => e.status !== "scheduled" && e.status !== "cancelled" && e.status !== "draft");
   const scheduled = emails.filter((e) => e.status === "scheduled");
 
@@ -58,12 +63,15 @@ export default async function ProspectPage({ params, searchParams }: { params: P
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {client && <Link href={`/clients/${client.id}`} className="btn-ghost py-1.5 text-sm"><Building2 size={14} /> {client.status === "lead" ? "Client (not signed yet)" : "Client page"}</Link>}
+            {lists && ["replied", "meeting", "proposal", "won"].includes(p.stage) && <NewDoc clients={client ? [{ id: client.id, name: p.company }] : []} prospects={client ? [] : [{ id, company: p.company }]} defaultKind="quote" label="Make a quote" className="btn-primary py-1.5 text-sm" templates={lists.templates} contractTemplates={lists.contractTemplates} defaultClient={client?.id} defaultProspect={client ? undefined : id} language={isArabic(p.company) ? "ar" : "en"} />}
             {canEdit && <HeroToggle id={id} on={p.is_hero} idea={p.hero_idea} />}
             {isLead(me.role) ? <OwnerSelect id={id} owner={p.owner_id} team={team} /> : p.owner_id ? <span className="inline-flex items-center gap-2 text-sm"><Avatar name={p.owner_name} color={p.owner_color} size={24} /> {p.owner_name}</span> : <ClaimButton id={id} />}
           </div>
         </div>
         {p.is_hero && p.hero_idea && <p className="mt-3 rounded-xl bg-amber-300/10 p-3 text-sm text-amber-100">Hero idea: {p.hero_idea}</p>}
         <div className="mt-4">{canEdit ? <StagePicker id={id} stage={p.stage as Stage} /> : <p className="muted">Only {p.owner_name} or a lead can move this prospect.</p>}</div>
+        {docsFor.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{docsFor.map((d) => <Link key={d.id} href={`/docs/${d.id}`} className="chip border border-blue/40 py-1 text-xs text-blue hover:border-blue"><FileText size={12} /> {d.number} · {d.status}</Link>)}</div>}
         <div className="mt-3 flex flex-wrap gap-2 text-xs text-zinc-400">
           {(p.emails ?? []).map((e: string) => <span key={e} className="chip bg-raised"><Mail size={12} /> {e}</span>)}
           {(p.phones ?? []).map((e: string) => <a key={e} href={`tel:${e.replace(/[^\d+]/g, "")}`} className="chip bg-raised"><Phone size={12} /> {e}</a>)}

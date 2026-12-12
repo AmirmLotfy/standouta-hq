@@ -4,7 +4,7 @@ import { PageHead, Section } from "@/components/ui";
 import { InstallCard, NotificationSettings } from "@/components/pwa";
 
 export const metadata = { title: "App & notifications · Standouta HQ" };
-const DEFAULTS = { replies: true, tasks: true, meetings: true, followups: true, wins: true, digest: true };
+const DEFAULTS = { replies: true, tasks: true, meetings: true, followups: true, wins: true, digest: true, clients: true };
 
 export default async function SettingsPage() {
   const me = await getMe();
