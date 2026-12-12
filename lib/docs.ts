@@ -26,7 +26,7 @@ export type Doc = {
   created_by: string | null; created_at: string; updated_at: string;
   is_template?: boolean; template_name?: string | null; service?: string | null;
   approval_status?: "none" | "pending" | "approved" | "changes"; approval_requested_by?: string | null; approval_requested_at?: string | null;
-  approved_by?: string | null; approved_at?: string | null; approved_hash?: string | null; approval_note?: string | null;
+  approved_by?: string | null; approved_at?: string | null; approved_hash?: string | null; approval_note?: string | null; approvals?: Record<string, string>;
 };
 
 export type Company = {

@@ -114,7 +114,7 @@ export async function digest() {
   return n;
 }
 
-/** Daily: overdue invoices, quotes about to expire, and approvals waiting on Amir. Each document is flagged once a day at most. */
+/** Daily: overdue invoices, quotes about to expire, and approvals waiting on Amir or Nouran. Each document is flagged once a day at most. */
 export async function docReminders() {
   const { notify } = await import("@/lib/push");
   const { clientWatchers, logDoc } = await import("@/lib/biz");
@@ -134,10 +134,28 @@ export async function docReminders() {
     });
     await logDoc(d.id, "reminder", null, d.why === "overdue" ? "Overdue reminder to the team" : "Expiry reminder to the team");
   }
-  const pending = await q<{ n: number }>("select count(*)::int n from docs where approval_status = 'pending' and not is_template");
-  if (pending[0]?.n) {
-    const owners = (await q<{ user_id: string }>("select user_id from members where is_active and role = 'owner'")).map((x) => x.user_id);
-    await notify(owners, "clients", { title: `${pending[0].n} document${pending[0].n > 1 ? "s" : ""} waiting for your approval`, body: "Nouran can send them once you approve.", url: "/docs?status=draft", tag: "approvals" });
-  }
-  return { reminded: due.length, pending: pending[0]?.n ?? 0 };
+  // Each approver hears only about documents still waiting on their own yes.
+  const pending = await q<{ user_id: string; n: number }>(`select m.user_id, count(d.id)::int n from members m join docs d on d.approval_status = 'pending' and not d.is_template and not (coalesce(d.approvals, '{}') ? m.user_id)
+    where m.is_active and m.role in ('owner','manager') and m.onboarded_at is not null group by m.user_id`);
+  for (const p of pending) await notify([p.user_id], "clients", { title: `${p.n} document${p.n > 1 ? "s" : ""} waiting for your approval`, body: "They go to clients once you both approve.", url: "/docs?status=approval", tag: "approvals" });
+  return { reminded: due.length, pending: pending.reduce((a, p) => a + p.n, 0) };
+}
+
+/** Daily: brings repeating monthly costs forward (one copy per month, on the same day) and updates the books. */
+export async function financeDaily() {
+  const made = await q<{ id: string }>(`
+    insert into bills (bill_date, vendor_id, description, account_id, currency, amount, vat, client_id, project_id, billable, paid_on, paid_from, repeat_monthly, repeated_from, created_by)
+    select d.next_date, b.vendor_id, b.description, b.account_id, b.currency, b.amount, b.vat, b.client_id, b.project_id, b.billable,
+      case when b.paid_on is not null then d.next_date end, case when b.paid_on is not null then b.paid_from end, true, b.id, b.created_by
+    from bills b
+    cross join lateral (select least(date_trunc('month', current_date)::date + (extract(day from b.bill_date)::int - 1),
+                                     (date_trunc('month', current_date) + interval '1 month - 1 day')::date) as next_date) d
+    where b.repeat_monthly and date_trunc('month', b.bill_date) < date_trunc('month', current_date) and d.next_date <= current_date
+      and not exists (select 1 from bills x where (x.repeated_from = b.id or x.id = b.id or x.repeated_from = b.repeated_from and b.repeated_from is not null) and date_trunc('month', x.bill_date) = date_trunc('month', current_date))
+      and not exists (select 1 from bills y where y.repeated_from = b.id and y.repeat_monthly)
+    returning id`);
+  // Only the newest copy keeps repeating, so each series makes one bill a month.
+  if (made.length) await q("update bills set repeat_monthly = false where id in (select repeated_from from bills where id = any($1))", [made.map((m) => m.id)]);
+  const { syncLedger } = await import("@/lib/ledger");
+  return { repeated: made.length, books: await syncLedger() };
 }

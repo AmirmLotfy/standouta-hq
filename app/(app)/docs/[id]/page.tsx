@@ -42,6 +42,9 @@ export default async function DocPage({ params }: { params: Promise<{ id: string
       related={related}
       canMoney={isLead(me.role)}
       isOwner={me.role === "owner"}
+      meId={me.user_id}
+      moneyAccounts={await q<{ id: string; name: string; currency: string | null }>("select id, name, currency from fin_accounts where is_money and active order by code")}
+      approvers={await q<{ id: string; name: string }>("select user_id id, full_name name from members where is_active and role in ('owner','manager') and onboarded_at is not null order by role desc")}
       requester={doc.approval_requested_by ? (await one<{ full_name: string }>("select full_name from members where user_id = $1", [doc.approval_requested_by]))?.full_name ?? null : null}
       siteUrl={siteUrl()}
     />

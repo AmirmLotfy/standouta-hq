@@ -21,9 +21,9 @@ type CatalogItem = { id: string; name: string; name_ar: string | null; descripti
 type Ev = { kind: string; note: string | null; created_at: string; who: string | null };
 type Related = { id: string; kind: string; number: string; title: string; status: string };
 
-export function DocEditor({ initial, company, clients, projects, catalog, events, related, canMoney, siteUrl, isOwner, requester }: {
+export function DocEditor({ initial, company, clients, projects, catalog, events, related, canMoney, siteUrl, isOwner, requester, meId, approvers, moneyAccounts = [] }: {
   initial: Doc; company: Company; clients: ClientOpt[]; projects: { id: string; name: string; client_id: string | null }[]; catalog: CatalogItem[];
-  events: Ev[]; related: Related[]; canMoney: boolean; siteUrl: string; isOwner: boolean; requester: string | null;
+  events: Ev[]; related: Related[]; canMoney: boolean; siteUrl: string; isOwner: boolean; requester: string | null; meId: string; approvers: { id: string; name: string }[]; moneyAccounts?: { id: string; name: string; currency: string | null }[];
 }) {
   const router = useRouter();
   const [doc, setDoc] = useState<Doc>(initial);
@@ -52,7 +52,7 @@ export function DocEditor({ initial, company, clients, projects, catalog, events
     const r = await saveDoc(d.id, patch);
     if (!r.ok) { setSaving("error"); setErr(r.error); return false; }
     setSaving("saved"); setDirty(false); setErr(null);
-    if (d.approval_status === "approved") setDoc((x) => ({ ...x, approval_status: "none" })); // server re-checks; editing clears an approval
+    if (d.approval_status === "approved" || Object.keys(d.approvals ?? {}).length) setDoc((x) => ({ ...x, approval_status: "none", approvals: {} })); // editing clears approvals; the server re-checks
     return true;
   };
   const set = (patch: Partial<Doc>) => {
@@ -107,10 +107,11 @@ export function DocEditor({ initial, company, clients, projects, catalog, events
           </div>
           {doc.status !== "draft" && <a href={`${siteUrl}/d/${doc.public_token}`} target="_blank" rel="noreferrer" className="btn-ghost hidden md:inline-flex" title="Open what the client sees"><Eye size={15} /> Client view</a>}
           {doc.kind === "invoice" && canMoney && ["sent", "viewed", "partial"].includes(doc.status) && <button onClick={() => setModal("pay")} className="btn-ghost"><CircleDollarSign size={15} /> Payment</button>}
-          {doc.is_template ? null : !isOwner && doc.approval_status !== "approved" ? (
-            doc.approval_status === "pending"
-              ? <span className="chip bg-blue/15 py-1.5 text-blue"><Clock3 size={14} /> Waiting for Amir</span>
-              : <button onClick={() => { const n = prompt("Anything Amir should know? (optional)") ?? undefined; run(async () => { const r = await requestApproval(doc.id, n); if (!r.ok) return setErr(r.error); setDoc((x) => ({ ...x, approval_status: "pending" })); }); }} className="btn-primary" disabled={busy}><ShieldCheck size={15} /> Ask Amir to approve</button>
+          {doc.is_template ? null : doc.approval_status !== "approved" ? (
+            doc.approval_status === "pending" && doc.approvals?.[meId]
+              ? <span className="chip bg-blue/15 py-1.5 text-blue"><Clock3 size={14} /> Waiting for {approvers.filter((a) => !doc.approvals?.[a.id]).map((a) => a.name.split(" ")[0]).join(" and ") || "approval"}</span>
+              : doc.approval_status === "pending" ? null
+              : <button onClick={() => { const n = prompt(`Anything ${approvers.filter((a) => a.id !== meId).map((a) => a.name.split(" ")[0]).join(" and ") || "the other approver"} should know? (optional)`) ?? undefined; run(async () => { if (dirty) await save(); const r = await requestApproval(doc.id, n); if (!r.ok) return setErr(r.error); setDoc((x) => ({ ...x, ...r.data })); }); }} className="btn-primary" disabled={busy}><ShieldCheck size={15} /> Ask for approval</button>
           ) : doc.status !== "void" && <button onClick={() => run(async () => setModal("send"))} className="btn-primary" disabled={busy}><Send size={15} /> {doc.sent_at ? "Send again" : "Send"}</button>}
           <div className="relative">
             <button onClick={() => setModal(modal === "more" ? null : "more")} className="btn-ghost px-2.5" aria-label="More actions"><MoreHorizontal size={16} /></button>
@@ -143,7 +144,7 @@ export function DocEditor({ initial, company, clients, projects, catalog, events
         {/* Editor */}
         <div className={`space-y-5 ${view === "preview" ? "hidden xl:block" : ""}`}>
           {doc.is_template && <div className="rounded-2xl border border-blue/40 bg-blue/5 p-3 text-sm text-zinc-300">This is a template. Set your prices here once; every quote made from it starts with them. Clients never see templates.</div>}
-          {!doc.is_template && <ApprovalBar doc={doc} isOwner={isOwner} requester={requester} busy={busy} onDecide={(approve) => { const n = approve ? undefined : prompt("What should change?") ?? undefined; if (!approve && n === undefined) return; run(async () => { const r = await decideApproval(doc.id, approve, n); if (!r.ok) return setErr(r.error); setDoc((x) => ({ ...x, approval_status: approve ? "approved" : "changes", approval_note: n ?? null })); }); }} />}
+          {!doc.is_template && <ApprovalBar doc={doc} meId={meId} approvers={approvers} requester={requester} busy={busy} onDecide={(approve) => { const n = approve ? undefined : prompt("What should change?") ?? undefined; if (!approve && n === undefined) return; run(async () => { if (dirty) await save(); const r = await decideApproval(doc.id, approve, n); if (!r.ok) return setErr(r.error); setDoc((x) => ({ ...x, ...r.data, approval_note: n ?? x.approval_note })); }); }} />}
           {locked && <div className="rounded-2xl border border-citron/40 bg-citron/5 p-3 text-sm text-zinc-300">This {KIND_LABEL[doc.kind].en.toLowerCase()} is {STATUS_LABEL[doc.status].toLowerCase()}. Changes here don't change what the client agreed to.</div>}
 
           <div className="card space-y-3 p-4 md:p-5">
@@ -329,33 +330,42 @@ export function DocEditor({ initial, company, clients, projects, catalog, events
       </div>
 
       {modal === "send" && <SendDialog doc={doc} total={money(t.total)} onClose={() => setModal(null)} onSent={() => { setModal(null); router.refresh(); }} />}
-      {modal === "pay" && <PaymentDialog doc={doc} balance={Math.max(0, t.total - Number(doc.paid_amount || 0))} onClose={() => setModal(null)} onDone={() => { setModal(null); router.refresh(); }} />}
+      {modal === "pay" && <PaymentDialog doc={doc} balance={Math.max(0, t.total - Number(doc.paid_amount || 0))} onClose={() => setModal(null)} onDone={() => { setModal(null); router.refresh(); }} accounts={moneyAccounts} />}
     </div>
   );
 }
 
-function ApprovalBar({ doc, isOwner, requester, busy, onDecide }: { doc: Doc; isOwner: boolean; requester: string | null; busy: boolean; onDecide: (approve: boolean) => void }) {
+function ApprovalBar({ doc, meId, approvers, requester, busy, onDecide }: { doc: Doc; meId: string; approvers: { id: string; name: string }[]; requester: string | null; busy: boolean; onDecide: (approve: boolean) => void }) {
   if (doc.status !== "draft" && doc.approval_status !== "pending") return null;
   const st = doc.approval_status ?? "none";
-  if (isOwner) {
-    if (st !== "pending") return null;
-    return (
-      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-blue/50 bg-blue/10 p-3.5 text-sm">
+  const given = doc.approvals ?? {};
+  const names = approvers.map((a) => a.name.split(" ")[0]);
+  const chips = approvers.length > 1 && (
+    <div className="mt-2 flex flex-wrap gap-1.5">{approvers.map((a) => <span key={a.id} className={`chip py-0.5 text-[11px] ${given[a.id] ? "bg-citron/15 text-citron" : "bg-raised text-zinc-500"}`}>{given[a.id] ? <Check size={11} /> : <Clock3 size={11} />} {a.name.split(" ")[0]}</span>)}</div>
+  );
+  if (st === "pending" && approvers.some((a) => a.id === meId) && !given[meId]) return (
+    <div className="rounded-2xl border border-blue/50 bg-blue/10 p-3.5 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
         <ShieldAlert size={18} className="text-blue" />
-        <div className="min-w-0 flex-1"><div className="font-medium">{requester ?? "Nouran"} asked you to approve this {KIND_LABEL[doc.kind].en.toLowerCase()}</div>{doc.approval_note && <div className="text-zinc-400" dir="auto">“{doc.approval_note}”</div>}</div>
+        <div className="min-w-0 flex-1"><div className="font-medium">{requester ?? "Your partner"} asked you to approve this {KIND_LABEL[doc.kind].en.toLowerCase()}</div>{doc.approval_note && <div className="text-zinc-400" dir="auto">“{doc.approval_note}”</div>}</div>
         <button disabled={busy} onClick={() => onDecide(false)} className="btn-ghost py-1.5 text-sm">Ask for changes</button>
         <button disabled={busy} onClick={() => onDecide(true)} className="btn-primary py-1.5 text-sm"><ShieldCheck size={15} /> Approve</button>
       </div>
-    );
-  }
-  const text = st === "approved" ? "Amir approved this version. You can send it. Any edit means asking again." : st === "pending" ? "Waiting for Amir to approve. You'll get a notification." : st === "changes" ? `Amir asked for changes${doc.approval_note ? `: “${doc.approval_note}”` : "."}` : "Amir approves every quote, invoice and contract before it goes to a client, because prices come from him.";
-  return <div className={`flex items-start gap-2.5 rounded-2xl border p-3 text-sm ${st === "approved" ? "border-citron/40 bg-citron/5" : st === "changes" ? "border-coral/40 bg-coral/5" : "border-line"}`}>{st === "approved" ? <ShieldCheck size={17} className="mt-0.5 text-citron" /> : <ShieldAlert size={17} className={`mt-0.5 ${st === "changes" ? "text-coral" : "text-zinc-500"}`} />}<span className="text-zinc-300" dir="auto">{text}</span></div>;
+      {chips}
+    </div>
+  );
+  const both = names.length > 1 ? `${names.join(" and ")} both` : names[0] ?? "Amir";
+  const text = st === "approved" ? `${both} approved this version. It can go to the client. Any edit means approving again.`
+    : st === "pending" ? `Waiting for ${approvers.filter((a) => !given[a.id]).map((a) => a.name.split(" ")[0]).join(" and ")} to approve. You'll get a notification.`
+    : st === "changes" ? `Changes were asked for${doc.approval_note ? `: “${doc.approval_note}”` : "."} Edit, then ask for approval again.`
+    : `${both} approve every quote, invoice and contract before it goes to a client.`;
+  return <div className={`rounded-2xl border p-3 text-sm ${st === "approved" ? "border-citron/40 bg-citron/5" : st === "changes" ? "border-coral/40 bg-coral/5" : "border-line"}`}><div className="flex items-start gap-2.5">{st === "approved" ? <ShieldCheck size={17} className="mt-0.5 text-citron" /> : <ShieldAlert size={17} className={`mt-0.5 ${st === "changes" ? "text-coral" : "text-zinc-500"}`} />}<span className="text-zinc-300" dir="auto">{text}</span></div>{st !== "none" && chips}</div>;
 }
 
 const EVENT: Record<string, string> = {
   created: "Created", sent: "Sent", viewed: "Opened", accepted: "Accepted by the client", signed: "Signed by the client", declined: "Declined by the client",
   changes_requested: "Client asked for changes", payment: "Payment recorded", void: "Voided", ai_draft: "Drafted with Claude", converted: "Converted",
-  approval_requested: "Approval requested", approved: "Approved by Amir", approval_changes: "Amir asked for changes", approval_reset: "Edited after approval",
+  approval_requested: "Approval requested", approved: "Approved", approval_changes: "Changes asked for", approval_reset: "Edited after approval",
   marked_accepted: "Marked as accepted", marked_signed: "Marked as signed", marked_sent: "Marked as sent", marked_draft: "Back to draft", marked_declined: "Marked as declined",
 };
 
@@ -441,7 +451,9 @@ function SendDialog({ doc, total, onClose, onSent }: { doc: Doc; total: string; 
   );
 }
 
-function PaymentDialog({ doc, balance, onClose, onDone }: { doc: Doc; balance: number; onClose: () => void; onDone: () => void }) {
+function PaymentDialog({ doc, balance, onClose, onDone, accounts }: { doc: Doc; balance: number; onClose: () => void; onDone: () => void; accounts: { id: string; name: string; currency: string | null }[] }) {
+  const fit = accounts.filter((a) => !a.currency || a.currency === doc.currency).sort((x, y) => Number(/bank/i.test(y.name)) - Number(/bank/i.test(x.name)));
+  const [acct, setAcct] = useState(fit[0]?.id ?? "");
   const [amount, setAmount] = useState(String(balance));
   const [paidOn, setPaidOn] = useState(new Date().toISOString().slice(0, 10));
   const [method, setMethod] = useState("Bank transfer");
@@ -455,10 +467,11 @@ function PaymentDialog({ doc, balance, onClose, onDone }: { doc: Doc; balance: n
         <Field label="Received on"><input type="date" value={paidOn} onChange={(e) => setPaidOn(e.target.value)} className="input [color-scheme:dark]" /></Field>
         <Field label="How"><select value={method} onChange={(e) => setMethod(e.target.value)} className="input">{["Bank transfer", "Cash", "Card", "InstaPay", "Cheque", "Other"].map((m) => <option key={m}>{m}</option>)}</select></Field>
         <Field label="Note"><input value={note} onChange={(e) => setNote(e.target.value)} className="input" placeholder="Reference number" /></Field>
+        {fit.length > 0 && <Field label="Into account"><select value={acct} onChange={(e) => setAcct(e.target.value)} className="input">{fit.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>}
       </div>
-      <p className="mt-2 text-xs text-zinc-500">This also adds the amount to revenue on Money & KPIs.</p>
+      <p className="mt-2 text-xs text-zinc-500">The books update by themselves: the client's balance goes down and the account goes up.</p>
       {err && <p className="mt-2 text-sm text-coral">{err}</p>}
-      <div className="mt-4 flex justify-end gap-2"><button onClick={onClose} className="btn-ghost">Cancel</button><button disabled={p} onClick={() => start(async () => { const r = await recordPayment(doc.id, { amount: Number(amount), paid_on: paidOn, method, note }); if (!r.ok) return setErr(r.error); onDone(); })} className="btn-primary"><Check size={15} /> Record payment</button></div>
+      <div className="mt-4 flex justify-end gap-2"><button onClick={onClose} className="btn-ghost">Cancel</button><button disabled={p} onClick={() => start(async () => { const r = await recordPayment(doc.id, { amount: Number(amount), paid_on: paidOn, method, note, account_id: acct || null }); if (!r.ok) return setErr(r.error); onDone(); })} className="btn-primary"><Check size={15} /> Record payment</button></div>
     </Dialog>
   );
 }

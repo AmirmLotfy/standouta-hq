@@ -12,6 +12,10 @@ export async function GET(req: Request) {
   if (!want || got.length !== want.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want))) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
+  if (new URL(req.url).searchParams.get("run") === "invites") {
+    const { sendQueuedInvites } = await import("@/lib/invite");
+    return NextResponse.json({ invites: await sendQueuedInvites() });
+  }
   const c = await getConfig();
   const out: Record<string, unknown> = {};
   if (!c.anthropicKey) out.claude = "no key saved";

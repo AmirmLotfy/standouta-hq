@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { Statement } from "@/components/statement";
+import { clientStatement } from "@/lib/ledger";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Globe, MapPin, FileText, Receipt, FileSignature } from "lucide-react";
 import { getMe, isLead } from "@/lib/me";
@@ -11,7 +13,7 @@ import { totals, fmtMoney, STATUS_LABEL, STATUS_TONE, type Doc, type DocStatus }
 import { templateLists, type ClientRow } from "@/lib/biz";
 
 export const dynamic = "force-dynamic";
-const TABS = [["overview", "Projects"], ["requests", "Requests"], ["meetings", "Meetings"], ["docs", "Documents"], ["people", "People & portal"], ["details", "Details"]] as const;
+const TABS = [["overview", "Projects"], ["requests", "Requests"], ["meetings", "Meetings"], ["docs", "Documents"], ["billing", "Billing"], ["people", "People & portal"], ["details", "Details"]] as const;
 const ICON = { quote: FileText, invoice: Receipt, contract: FileSignature };
 
 export default async function ClientPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
@@ -91,6 +93,7 @@ export default async function ClientPage({ params, searchParams }: { params: Pro
           )}
         </Section>
       )}
+      {tab === "billing" && <Section title="Statement of account" action={<span className="text-[11px] text-zinc-500">the client sees the same in their portal</span>}><Statement s={await clientStatement(id)} staff /></Section>}
       {tab === "people" && (
         <Section title="People and portal access">
           <p className="mb-3 text-sm text-zinc-500">Invite a contact and they get their own sign-in to the client portal, where they follow projects, see documents, send requests and ask for meetings. They only ever see {c.name}.</p>

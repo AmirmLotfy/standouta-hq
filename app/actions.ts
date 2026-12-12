@@ -8,6 +8,7 @@ import { generateEmail, type EmailBrief } from "@/lib/ai";
 import { sendMail } from "@/lib/mail";
 import { notify, type NotifyKind } from "@/lib/push";
 import { getConfig } from "@/lib/secrets";
+import { inviteSomeone } from "@/lib/invite";
 import { CHECKS, STAGES, type Stage } from "@/lib/types";
 
 const s = (f: FormData, k: string) => { const v = f.get(k); return typeof v === "string" && v.trim() ? v.trim() : null; };
@@ -387,20 +388,8 @@ export async function inviteMember(f: FormData) {
   const me = await getMe();
   if (me.role !== "owner") throw new Error("Only Amir adds people.");
   const email = s(f, "email")!.toLowerCase();
-  const name = s(f, "full_name") ?? email.split("@")[0];
-  let user = await one<{ id: string }>(`select id from "user" where email = $1`, [email]);
-  if (!user) {
-    const pw = crypto.randomUUID() + crypto.randomUUID(); // never shown; replaced by the person's own password
-    const res = await auth.api.createUser({ body: { email, name, password: pw } });
-    user = { id: res.user.id };
-  }
-  // Each person gets one of the brand accents, in turn.
-  const palette = ["#f08472", "#99c3e8", "#e5f06a", "#c6c8c0"];
-  const count = await one<{ n: number }>("select count(*)::int as n from members");
-  await q(`insert into members (user_id, full_name, email, role, title, send_as, color) values ($1,$2,$3,$4,$5,$3,$6)
-           on conflict (user_id) do update set full_name = excluded.full_name, role = excluded.role, title = excluded.title, is_active = true`,
-    [user.id, name, email, s(f, "role") ?? "member", s(f, "title"), palette[(count?.n ?? 0) % palette.length]]);
-  await auth.api.requestPasswordReset({ body: { email, redirectTo: `${process.env.NEXT_PUBLIC_SITE_URL}/set-password` } });
+  const role = s(f, "role") === "manager" ? "manager" : "member";
+  await inviteSomeone({ email, name: s(f, "full_name") ?? email.split("@")[0], role, title: s(f, "title") });
   revalidatePath("/team");
 }
 export async function updateMember(id: string, f: FormData) {

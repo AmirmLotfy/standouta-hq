@@ -1,4 +1,5 @@
 "use server";
+import { syncLedger } from "@/lib/ledger";
 import { revalidatePath } from "next/cache";
 import { getMe, isLead, type Me } from "@/lib/me";
 import { q, one, pool } from "@/lib/db";
@@ -44,7 +45,17 @@ async function loadDoc(me: Me, id: string) {
   return d;
 }
 const mustLeadRole = (me: Me) => { if (!isLead(me.role)) throw new Error("Only Amir and Nouran prepare quotes, invoices and contracts."); };
-async function owners() { return (await q<{ user_id: string }>("select user_id from members where is_active and role = 'owner'")).map((x) => x.user_id); }
+/** Amir and Nouran both sign off every version before it reaches a client. Only people who have finished joining HQ count. */
+async function approvers() { return (await q<{ user_id: string; full_name: string }>("select user_id, full_name from members where is_active and role in ('owner','manager') and onboarded_at is not null order by role desc")); }
+async function settleApproval(id: string) {
+  const d = await one<Doc & { approvals: Record<string, string> }>("select * from docs where id = $1", [id]);
+  if (!d) return false;
+  const h = contentHash(d);
+  const need = await approvers();
+  const all = need.length > 0 && need.every((a) => d.approvals?.[a.user_id] === h);
+  if (all) await q("update docs set approval_status = 'approved', approved_hash = $2, approved_at = now() where id = $1", [id, h]);
+  return all;
+}
 const touch = (clientId?: string | null, docId?: string | null) => {
   revalidatePath("/docs"); revalidatePath("/clients");
   if (clientId) revalidatePath(`/clients/${clientId}`);
@@ -404,10 +415,12 @@ export async function saveDoc(id: string, patch: DocPatch): Promise<Result<{ upd
       JSON.stringify(milestones), JSON.stringify(timeline), patch.terms !== undefined ? str(patch.terms, 6000) : d.terms, patch.body !== undefined ? str(patch.body, 60000) : d.body,
       patch.issue_date || d.issue_date, patch.due_date === undefined ? d.due_date : patch.due_date || null, patch.client_id === undefined ? d.client_id : patch.client_id, patch.project_id === undefined ? d.project_id : patch.project_id]);
     // Any change to what the client sees cancels an earlier approval.
-    if (d.approval_status === "approved") {
+    const given = (d as Doc & { approvals?: Record<string, string> }).approvals ?? {};
+    if (d.approval_status === "approved" || d.approval_status === "pending" || Object.keys(given).length) {
       const now = await one<Doc>("select * from docs where id = $1", [id]);
-      if (now && contentHash(now) !== d.approved_hash) {
-        await q("update docs set approval_status = 'none', approval_note = 'Changed after approval' where id = $1", [id]);
+      const h = now ? contentHash(now) : null;
+      if (h && Object.values(given).some((x) => x !== h) || (h && d.approval_status === "approved" && h !== d.approved_hash)) {
+        await q("update docs set approval_status = 'none', approvals = '{}', approval_note = 'Changed after approval' where id = $1", [id]);
         await logDoc(id, "approval_reset", me.user_id, "Edited after approval, so it needs approving again");
       }
     }
@@ -482,7 +495,8 @@ export async function convertDoc(id: string, to: "contract" | "invoice", mode: "
       // Prices come straight from the accepted quote, so these invoices start approved. Any edit needs Amir again.
       for (const x of made) {
         const inv = await one<Doc>("select * from docs where id = $1", [x]);
-        await q("update docs set approval_status = 'approved', approved_hash = $2, approved_at = now(), approval_note = $3 where id = $1", [x, contentHash(inv!), `Prices from accepted quote ${quote.number}`]);
+        const h = contentHash(inv!);
+        await q("update docs set approval_status = 'approved', approved_hash = $2, approved_at = now(), approval_note = $3, approvals = $4 where id = $1", [x, h, `Prices from accepted quote ${quote.number}`, JSON.stringify(Object.fromEntries((await approvers()).map((a) => [a.user_id, h])))]);
       }
     }
     await logDoc(src.id, "converted", me.user_id, `Made ${made.length} ${to === "contract" ? "contract" : made.length > 1 ? "invoices" : "invoice"}`);
@@ -527,6 +541,7 @@ export async function setDocStatus(id: string, status: DocStatus, note?: string)
     await logDoc(id, status === "void" ? "void" : `marked_${status}`, me.user_id, note);
     if (status === "accepted" || status === "signed") await afterAccepted(d, me.user_id);
     touch(d.client_id, id);
+    await syncLedger().catch(() => null);
     return ok(undefined);
   } catch (e) { return fail(e); }
 }
@@ -574,8 +589,8 @@ export async function sendDoc(id: string, o: { to: string[]; cc?: string | null;
     if (d.status === "void") throw new Error("This document is void.");
     if (d.is_template) throw new Error("This is a template. Create a document from it to send.");
     if (!d.client_id) throw new Error("Choose the client first.");
-    if (me.role !== "owner" && !(d.approval_status === "approved" && d.approved_hash === contentHash(d)))
-      throw new Error("Amir needs to approve this version before it goes to the client. Use “Ask Amir to approve”.");
+    if (!(d.approval_status === "approved" && d.approved_hash === contentHash(d)))
+      throw new Error("Amir and Nouran both need to approve this version before it goes to the client. Use “Ask for approval”.");
     const t = totals(d);
     if (d.kind !== "contract" && t.total <= 0) throw new Error("The total is zero. Add prices before sending.");
     if (d.kind === "quote" && d.milestones.length && Math.abs(milestoneSum(d.milestones) - 100) > 0.01) throw new Error("The payment schedule should add up to 100%.");
@@ -605,11 +620,12 @@ export async function sendDoc(id: string, o: { to: string[]; cc?: string | null;
       }
     }
     touch(d.client_id, id);
+    await syncLedger().catch(() => null);
     return ok(to.length);
   } catch (e) { return fail(e); }
 }
 
-export async function recordPayment(id: string, p: { amount: number; paid_on?: string; method?: string; note?: string }): Promise<Result> {
+export async function recordPayment(id: string, p: { amount: number; paid_on?: string; method?: string; note?: string; account_id?: string | null }): Promise<Result> {
   try {
     const me = await getMe();
     if (!isLead(me.role)) throw new Error("Only Amir or Nouran record payments.");
@@ -622,14 +638,16 @@ export async function recordPayment(id: string, p: { amount: number; paid_on?: s
       await c.query("begin");
       const me2 = await c.query<{ id: string }>("insert into hq.money_entries (kind, amount, currency, occurred_on, project_id, note, created_by) values ('revenue',$1,$2,coalesce($3::date, current_date),$4,$5,$6) returning id",
         [amount, d.currency, p.paid_on || null, d.project_id, `${d.number} ${d.title}`.slice(0, 200), me.user_id]);
-      await c.query("insert into hq.payments (doc_id, amount, paid_on, method, note, money_entry_id, created_by) values ($1,$2,coalesce($3::date, current_date),$4,$5,$6,$7)",
-        [id, amount, p.paid_on || null, str(p.method, 60), str(p.note, 500), me2.rows[0].id, me.user_id]);
+      const acct = p.account_id && /^[0-9a-f-]{36}$/.test(p.account_id) ? (await c.query<{ id: string }>("select id from hq.fin_accounts where id = $1 and is_money and (currency is null or currency = $2)", [p.account_id, d.currency])).rows[0]?.id ?? null : null;
+      await c.query("insert into hq.payments (doc_id, amount, paid_on, method, note, money_entry_id, created_by, account_id) values ($1,$2,coalesce($3::date, current_date),$4,$5,$6,$7,$8)",
+        [id, amount, p.paid_on || null, str(p.method, 60), str(p.note, 500), me2.rows[0].id, me.user_id, acct]);
       const tot = totals(d).total;
       const paid = (await c.query<{ s: string }>("select coalesce(sum(amount),0) s from hq.payments where doc_id = $1", [id])).rows[0].s;
       await c.query("update hq.docs set paid_amount = $2, status = case when $2 >= $3 - 0.01 then 'paid' else 'partial' end where id = $1", [id, paid, tot]);
       await c.query("commit");
     } catch (e) { await c.query("rollback"); throw e; } finally { c.release(); }
     await logDoc(id, "payment", me.user_id, `${fmtMoney(amount, d.currency)}${p.method ? ` by ${p.method}` : ""}`);
+    await syncLedger().catch(() => null);
     revalidatePath("/money");
     touch(d.client_id, id);
     return ok(undefined);
@@ -682,32 +700,47 @@ export async function saveContractTemplate(t: { id?: string; name: string; langu
 }
 
 // ---------- Approval: Amir signs off every version before it reaches a client ----------
-export async function requestApproval(id: string, note?: string): Promise<Result> {
+type ApprovalState = { approval_status: Doc["approval_status"]; approvals: Record<string, string> };
+const approvalState = async (id: string) => (await one<ApprovalState>("select approval_status, approvals from docs where id = $1", [id]))!;
+export async function requestApproval(id: string, note?: string): Promise<Result<ApprovalState>> {
   try {
     const me = await getMe();
     const d = await loadDoc(me, id);
-    if (me.role === "owner") return ok(undefined);
     if (!d.client_id) throw new Error("Choose the client first.");
-    await q("update docs set approval_status = 'pending', approval_requested_by = $2, approval_requested_at = now(), approval_note = $3 where id = $1", [id, me.user_id, str(note, 1000)]);
+    const h = contentHash(d);
+    // Asking counts as the asker's own approval of this exact version.
+    await q(`update docs set approval_status = 'pending', approval_requested_by = $2, approval_requested_at = now(), approval_note = $3,
+             approvals = jsonb_build_object($2::text, $4::text) where id = $1`, [id, me.user_id, str(note, 1000), h]);
     await logDoc(id, "approval_requested", me.user_id, str(note, 1000));
+    if (await settleApproval(id)) { touch(d.client_id, id); return ok(await approvalState(id)); }
     const t = totals(d);
-    await notify(await owners(), "clients", { title: `Approve ${d.number}?`, body: `${me.full_name.split(" ")[0]}: ${d.title}${d.kind !== "contract" ? `, ${fmtMoney(t.total, d.currency)}` : ""}`, url: `/docs/${id}`, tag: `approve-${id}` });
+    const others = (await approvers()).map((a) => a.user_id).filter((u) => u !== me.user_id);
+    await notify(others, "clients", { title: `Approve ${d.number}?`, body: `${me.full_name.split(" ")[0]}: ${d.title}${d.kind !== "contract" ? `, ${fmtMoney(t.total, d.currency)}` : ""}`, url: `/docs/${id}`, tag: `approve-${id}` });
     touch(d.client_id, id);
-    return ok(undefined);
+    return ok(await approvalState(id));
   } catch (e) { return fail(e); }
 }
-export async function decideApproval(id: string, approve: boolean, note?: string): Promise<Result> {
+export async function decideApproval(id: string, approve: boolean, note?: string): Promise<Result<ApprovalState>> {
   try {
     const me = await getMe();
-    if (me.role !== "owner") throw new Error("Only Amir approves documents.");
-    const d = await loadDoc(me, id);
-    if (approve) await q("update docs set approval_status = 'approved', approved_by = $2, approved_at = now(), approved_hash = $3, approval_note = $4 where id = $1", [id, me.user_id, contentHash(d), str(note, 1000)]);
-    else await q("update docs set approval_status = 'changes', approval_note = $2 where id = $1", [id, str(note, 1000) ?? "Needs changes"]);
-    await logDoc(id, approve ? "approved" : "approval_changes", me.user_id, str(note, 1000));
-    if (d.approval_requested_by && d.approval_requested_by !== me.user_id)
-      await notify([d.approval_requested_by], "clients", { title: approve ? `${d.number} approved` : `${d.number} needs changes`, body: approve ? "Ready to send to the client." : note || "See Amir's note on the document.", url: `/docs/${id}`, tag: `approve-${id}` });
+    const need = await approvers();
+    if (!need.some((a) => a.user_id === me.user_id)) throw new Error("Only Amir and Nouran approve documents.");
+    const d = await loadDoc(me, id) as Doc & { approvals?: Record<string, string> };
+    const first = me.full_name.split(" ")[0];
+    let done = false;
+    if (approve) {
+      await q(`update docs set approvals = coalesce(approvals, '{}') || jsonb_build_object($2::text, $3::text), approved_by = $2,
+               approval_status = case when approval_status = 'none' then 'pending' else approval_status end where id = $1`, [id, me.user_id, contentHash(d)]);
+      done = await settleApproval(id);
+    } else await q("update docs set approval_status = 'changes', approvals = '{}', approval_note = $2 where id = $1", [id, str(note, 1000) ?? "Needs changes"]);
+    await logDoc(id, approve ? "approved" : "approval_changes", me.user_id, str(note, 1000) ?? (approve ? `${first} approved` : null));
+    const others = need.map((a) => a.user_id).filter((u) => u !== me.user_id);
+    const tell = [...new Set([...others, d.approval_requested_by].filter((u): u is string => !!u && u !== me.user_id))];
+    await notify(tell, "clients", approve
+      ? (done ? { title: `${d.number} is approved by both`, body: "Ready to send to the client.", url: `/docs/${id}`, tag: `approve-${id}` } : { title: `${first} approved ${d.number}`, body: "It needs your approval too before it can go out.", url: `/docs/${id}`, tag: `approve-${id}` })
+      : { title: `${first} asked for changes on ${d.number}`, body: note || "See the note on the document.", url: `/docs/${id}`, tag: `approve-${id}` });
     touch(d.client_id, id);
-    return ok(undefined);
+    return ok(await approvalState(id));
   } catch (e) { return fail(e); }
 }
 /** Saves a document as a reusable template (Amir only, since templates carry his prices). */

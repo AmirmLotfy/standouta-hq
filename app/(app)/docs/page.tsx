@@ -56,7 +56,7 @@ export default async function Docs({ searchParams }: { searchParams: Promise<{ k
           {TABS.map(([k, l]) => <Link key={k} href={href({ kind: k, status: "" })} className={`rounded-full px-3.5 py-1.5 text-sm ${kind === k ? "bg-mineral text-[#20211f]" : "text-zinc-400 hover:text-mineral"}`}>{l}</Link>)}
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {[["", "Any status"], ["approval", `Needs Amir's approval${rows.filter((d) => d.approval_status === "pending").length ? ` · ${rows.filter((d) => d.approval_status === "pending").length}` : ""}`], ["draft", "Drafts"], ["open", "Sent, waiting"], ["accepted", "Accepted"], ["signed", "Signed"], ["paid", "Paid"], ["overdue", "Overdue"]].map(([v, l]) => (
+          {[["", "Any status"], ["approval", `Needs approval${rows.filter((d) => d.approval_status === "pending").length ? ` · ${rows.filter((d) => d.approval_status === "pending").length}` : ""}`], ["draft", "Drafts"], ["open", "Sent, waiting"], ["accepted", "Accepted"], ["signed", "Signed"], ["paid", "Paid"], ["overdue", "Overdue"]].map(([v, l]) => (
             <Link key={v} href={href({ status: v })} className={`chip py-1.5 ${status === v ? "bg-mineral text-[#20211f]" : "border border-zinc-700 text-zinc-400 hover:text-zinc-200"}`}>{l}</Link>
           ))}
         </div>
