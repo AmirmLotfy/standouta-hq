@@ -85,7 +85,7 @@ export async function testMailbox(b: Mailbox): Promise<string[]> {
   catch (e) { out.push(/535|auth/i.test(String(e)) ? "Sending: Zoho refused the login. Check the address and app password." : `Sending failed: ${String(e).slice(0, 120)}`); }
   const client = new ImapFlow({ host: b.imap, port: 993, secure: true, auth: { user: b.user, pass: b.pass }, logger: false });
   try { await client.connect(); await client.logout(); out.push("Reading replies works."); }
-  catch (e) { out.push(/auth|login|imap.*disabled|not enabled/i.test(String(e)) ? "Reading replies: Zoho refused. Turn on IMAP access for this mailbox, then try again." : `Reading replies failed: ${String(e).slice(0, 120)}`); }
+  catch (e) { out.push(/auth|login|imap.*disabled|not enabled|command failed/i.test(String(e)) ? "Reading replies: Zoho refused. Turn on IMAP access for this mailbox, then try again." : `Reading replies failed: ${String(e).slice(0, 120)}`); }
   return out;
 }
 
