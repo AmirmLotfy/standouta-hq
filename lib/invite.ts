@@ -22,12 +22,18 @@ export async function inviteSomeone(o: { email: string; name: string; role: "own
 
 /** Sends invites Amir asked for that were queued in a migration. Each row is claimed once, so nobody gets two emails. */
 export async function sendQueuedInvites() {
-  const rows = await q<{ id: string; email: string; full_name: string; role: "manager" | "member"; title: string | null }>(
-    `update pending_invites set status = 'sending', tried_at = now() where id in (select id from pending_invites where status = 'pending' for update skip locked) returning id, email, full_name, role, title`);
+  const rows = await q<{ id: string; email: string; full_name: string; role: "manager" | "member"; title: string | null; kind: string; client_name: string | null; country: string | null; language: string | null }>(
+    `update pending_invites set status = 'sending', tried_at = now() where id in (select id from pending_invites where status = 'pending' for update skip locked) returning id, email, full_name, role, title, kind, client_name, country, language`);
+  const owner = await one<{ user_id: string; full_name: string; email: string; send_as: string | null }>("select user_id, full_name, email, send_as from members where role = 'owner' and is_active order by created_at limit 1");
   const out: { email: string; result: string }[] = [];
   for (const r of rows) {
     try {
-      await inviteSomeone({ email: r.email, name: r.full_name, role: r.role, title: r.title });
+      if (r.kind === "portal") {
+        if (!owner) throw new Error("No owner to send the invite from.");
+        const { quickPortalInviteCore } = await import("@/lib/portal-invite");
+        const x = await quickPortalInviteCore({ email: r.email, name: r.full_name, client_name: r.client_name, country: r.country, language: r.language }, owner);
+        if (!x.emailed) throw new Error("The portal invite email didn't go out.");
+      } else await inviteSomeone({ email: r.email, name: r.full_name, role: r.role, title: r.title });
       await q("update pending_invites set status = 'sent', sent_at = now(), error = null where id = $1", [r.id]);
       out.push({ email: r.email, result: "sent" });
     } catch (e) {

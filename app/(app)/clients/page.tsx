@@ -4,7 +4,7 @@ import { getMe, isLead } from "@/lib/me";
 import { q } from "@/lib/db";
 import { members } from "@/lib/data";
 import { PageHead, Avatar, Empty } from "@/components/ui";
-import { AddClientButton } from "@/components/client-panels";
+import { AddClientButton, PortalInviteButton } from "@/components/client-panels";
 import { totals, fmtMoney, type Doc } from "@/lib/docs";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +44,7 @@ export default async function Clients({ searchParams }: { searchParams: Promise<
 
   return (
     <div className="space-y-5">
-      <PageHead title="Clients" sub="Projects, documents, requests and the client portal, for every client." actions={<AddClientButton team={teamOpts} lead={lead} prospects={prospects} />} />
+      <PageHead title="Clients" sub="Projects, documents, requests and the client portal, for every client." actions={<><PortalInviteButton clients={clients.filter((c) => c.status !== "past").map((c) => ({ id: c.id, name: c.name }))} lead={lead} /><AddClientButton team={teamOpts} lead={lead} prospects={prospects} /></>} />
 
       {inbox.length > 0 && (
         <section className="card border-blue/30 p-4 md:p-5">

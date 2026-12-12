@@ -6,7 +6,7 @@ import {
   Plus, Check, Loader2, Mail, Phone, KeyRound, UserX, UserCheck, Trash2, Send, ListChecks, CalendarCheck, CalendarX, Eye, EyeOff, Link2, Copy, Star, PenLine,
 } from "lucide-react";
 import {
-  saveClient, saveContact, removeContact, invitePortal, setPortalAccess, saveProject, addMilestones, toggleMilestone, editMilestone, postUpdate,
+  saveClient, saveContact, removeContact, invitePortal, quickPortalInvite, setPortalAccess, saveProject, addMilestones, toggleMilestone, editMilestone, postUpdate,
   setRequestStatus, replyToRequest, requestToTask, confirmMeeting, declineMeeting, type ClientIn,
 } from "@/app/biz-actions";
 import { Dialog } from "@/components/doc-editor";
@@ -76,6 +76,63 @@ export function AddClientButton({ team, lead, prospects }: { team: Member[]; lea
     <>
       <button onClick={() => setOpen(true)} className="btn-primary"><Plus size={16} /> Add client</button>
       {open && <Dialog title="Add a client" onClose={() => setOpen(false)}><ClientForm initial={{ name: "", country: "SA", currency: "SAR", language: "en", status: "active" }} team={team} lead={lead} prospects={prospects} onDone={(id) => r.push(`/clients/${id}`)} /></Dialog>}
+    </>
+  );
+}
+
+/** Invite someone to the client portal with just their email: picks or creates the client and the contact. */
+export function PortalInviteButton({ clients, clientId, lead, compact }: { clients: { id: string; name: string }[]; clientId?: string; lead: boolean; compact?: boolean }) {
+  const r = useRouter();
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ email: "", name: "", client_id: clientId ?? (clients[0]?.id ?? "new"), client_name: "", country: "SA", language: "en" });
+  const [res, setRes] = useState<{ link: string; emailed: boolean; client_id: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [p, start] = useTransition();
+  const isNew = !clientId && f.client_id === "new";
+  return (
+    <>
+      <button onClick={() => { setOpen(true); setRes(null); setErr(null); }} className={compact ? "btn-ghost" : "btn-ghost"}><KeyRound size={15} /> Invite to portal</button>
+      {open && (
+        <Dialog title="Invite to the client portal" onClose={() => setOpen(false)}>
+          {res ? (
+            <div className="space-y-3 text-sm">
+              <p className="flex items-center gap-2 text-zinc-200"><Check size={16} className="text-citron" /> {res.emailed ? `Invite emailed to ${f.email}.` : `The email didn't go out, so share this link with ${f.email} yourself.`}</p>
+              <p className="text-zinc-400">The link lets them set a password and works for 7 days. You can also copy it:</p>
+              <div className="flex gap-2"><input readOnly value={res.link} className="input flex-1 text-xs" /><button onClick={() => { navigator.clipboard.writeText(res.link); setCopied(true); }} className="btn-soft">{copied ? <Check size={15} /> : <Copy size={15} />}</button></div>
+              <div className="flex justify-end gap-2"><button onClick={() => { setOpen(false); r.push(`/clients/${res.client_id}?tab=people`); }} className="btn-primary">Open the client</button></div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block"><span className="label mb-1 block">Email</span><input autoFocus type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="name@company.com" className="input" /></label>
+                <label className="block"><span className="label mb-1 block">Their name</span><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Khalid Al Harbi" className="input" dir="auto" /></label>
+              </div>
+              {!clientId && (
+                <label className="block"><span className="label mb-1 block">Client</span>
+                  <select value={f.client_id} onChange={(e) => setF({ ...f, client_id: e.target.value })} className="input">
+                    {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    {lead && <option value="new">New client…</option>}
+                  </select></label>
+              )}
+              {(isNew || (!clientId && clients.length === 0)) && (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <label className="block sm:col-span-3"><span className="label mb-1 block">Company name</span><input value={f.client_name} onChange={(e) => setF({ ...f, client_name: e.target.value })} className="input" dir="auto" /></label>
+                  <label className="block"><span className="label mb-1 block">Country</span><select value={f.country} onChange={(e) => setF({ ...f, country: e.target.value })} className="input"><option value="SA">Saudi Arabia</option><option value="EG">Egypt</option><option value="AE">UAE</option></select></label>
+                  <label className="block"><span className="label mb-1 block">Portal language</span><select value={f.language} onChange={(e) => setF({ ...f, language: e.target.value })} className="input"><option value="en">English</option><option value="ar">Arabic</option></select></label>
+                </div>
+              )}
+              <p className="text-xs text-zinc-500">They get an email with a link to set their password, then see their projects, documents, statement and can send requests or ask for a meeting.</p>
+              {err && <p className="text-sm text-coral">{err}</p>}
+              <div className="flex justify-end gap-2"><button onClick={() => setOpen(false)} className="btn-ghost">Cancel</button>
+                <button disabled={p || !f.email.trim()} onClick={() => start(async () => {
+                  const x = await quickPortalInvite({ email: f.email, name: f.name, client_id: clientId ?? (f.client_id && f.client_id !== "new" ? f.client_id : null), client_name: f.client_name, country: f.country, language: f.language });
+                  if (!x.ok) return setErr(x.error); setErr(null); setRes(x.data); r.refresh();
+                })} className="btn-primary">{p ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Send invite</button></div>
+            </div>
+          )}
+        </Dialog>
+      )}
     </>
   );
 }

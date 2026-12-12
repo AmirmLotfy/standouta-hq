@@ -8,6 +8,7 @@ import { q, one } from "@/lib/db";
 import { members } from "@/lib/data";
 import { Avatar, Section, Empty } from "@/components/ui";
 import { NewDoc } from "@/components/new-doc";
+import { PortalInviteButton } from "@/components/client-panels";
 import { ClientForm, ContactsPanel, ProjectsPanel, RequestsPanel, MeetingsPanel } from "@/components/client-panels";
 import { totals, fmtMoney, STATUS_LABEL, STATUS_TONE, type Doc, type DocStatus } from "@/lib/docs";
 import { templateLists, type ClientRow } from "@/lib/biz";
@@ -64,7 +65,8 @@ export default async function ClientPage({ params, searchParams }: { params: Pro
             {unpaid > 0.5 && <span className="text-coral">{fmtMoney(Math.round(unpaid), c.currency)} unpaid</span>}
           </div>
         </div>
-        {lead && <NewDoc clients={[{ id: c.id, name: c.name }]} defaultClient={c.id} templates={templates} contractTemplates={contractTemplates} language={c.language} />}
+        <div className="flex flex-wrap gap-2"><PortalInviteButton clients={[{ id: c.id, name: c.name }]} clientId={c.id} lead={lead} />
+        {lead && <NewDoc clients={[{ id: c.id, name: c.name }]} defaultClient={c.id} templates={templates} contractTemplates={contractTemplates} language={c.language} />}</div>
       </div>
 
       <nav className="-mx-1 flex gap-1 overflow-x-auto border-b border-line px-1">

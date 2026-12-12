@@ -10,6 +10,7 @@ import {
 } from "@/lib/biz";
 import { issueLinkToken, siteUrl } from "@/lib/portal";
 import { ensureClientFor, afterAccepted } from "@/lib/biz";
+import { sendPortalInvite, quickPortalInviteCore } from "@/lib/portal-invite";
 import {
   totals, vatFor, currencyFor, milestoneSum, mergeTemplate, fmtMoney, fmtDate, KIND_LABEL, CURRENCIES, MILESTONE_AR,
   type Doc, type DocItem, type DocKind, type Milestone, type Phase, type DocStatus,
@@ -129,32 +130,23 @@ export async function removeContact(id: string): Promise<Result> {
 export async function invitePortal(contactId: string): Promise<Result<{ link: string; emailed: boolean }>> {
   try {
     const me = await getMe();
-    const c = await one<{ client_id: string; name: string; email: string | null; client_name: string; language: string }>(
-      "select cc.client_id, cc.name, cc.email, c.name client_name, c.language from client_contacts cc join clients c on c.id = cc.client_id where cc.id = $1", [contactId]);
+    const c = await one<{ client_id: string }>("select client_id from client_contacts where id = $1", [contactId]);
     if (!c) throw new Error("That contact no longer exists.");
     await mustClient(me, c.client_id);
-    if (!c.email) throw new Error("Add an email address for this contact first.");
-    const other = await one<{ client_id: string }>("select client_id from portal_users where email = $1", [c.email]);
-    if (other && other.client_id !== c.client_id) throw new Error("That email already has portal access for another client.");
-    const u = await one<{ id: string }>(`insert into portal_users (client_id, contact_id, email, name, invited_by, invited_at, is_active) values ($1,$2,$3,$4,$5, now(), true)
-      on conflict (email) do update set contact_id = excluded.contact_id, name = excluded.name, invited_by = excluded.invited_by, invited_at = now(), is_active = true returning id`,
-      [c.client_id, contactId, c.email, c.name, me.user_id]);
-    const token = await issueLinkToken(u!.id, "invite");
-    const link = `${siteUrl()}/portal/set-password?token=${token}`;
-    const ar = c.language === "ar";
-    let emailed = true;
-    try {
-      await sendSystemMail({
-        to: c.email, fromName: `${me.full_name} at Standouta`, replyTo: me.send_as ?? me.email, rtl: ar,
-        subject: ar ? `دعوة إلى بوابة عملاء ستاندأوتا` : `Your Standouta client portal`,
-        text: ar
-          ? `مرحبًا ${c.name.split(" ")[0]},\n\nجهّزنا لكم بوابة خاصة لمتابعة مشاريع ${c.client_name}: مراحل العمل، التحديثات، عروض الأسعار والفواتير والعقود، وطلب تعديلات أو اجتماع في أي وقت.\n\nاضغط الرابط أدناه لتعيين كلمة المرور. الرابط صالح لمدة ٧ أيام.\n\n${me.full_name}\nStandouta`
-          : `Hi ${c.name.split(" ")[0]},\n\nWe've set up a private portal for ${c.client_name}. You can follow your project's progress and updates, see quotes, invoices and contracts, and send edit requests or ask for a meeting whenever you need.\n\nUse the link below to set your password. It works for 7 days.\n\n${me.full_name}\nStandouta`,
-        cta: { url: link, label: ar ? "تعيين كلمة المرور" : "Set your password" },
-      });
-    } catch { emailed = false; }
+    const r = await sendPortalInvite(contactId, me);
     touch(c.client_id);
-    return ok({ link, emailed });
+    return ok({ link: r.link, emailed: r.emailed });
+  } catch (e) { return fail(e); }
+}
+/** Invite someone to the client portal straight from an email address, creating the client and contact if needed. */
+export async function quickPortalInvite(o: { email: string; name: string; client_id?: string | null; client_name?: string | null; country?: string | null; language?: string | null }): Promise<Result<{ client_id: string; link: string; emailed: boolean }>> {
+  try {
+    const me = await getMe();
+    if (o.client_id) await mustClient(me, o.client_id);
+    else if (!isLead(me.role)) throw new Error("Ask Amir or Nouran to add a new client.");
+    const r = await quickPortalInviteCore(o, me);
+    touch(r.client_id);
+    return ok(r);
   } catch (e) { return fail(e); }
 }
 export async function setPortalAccess(portalUserId: string, active: boolean): Promise<Result> {
