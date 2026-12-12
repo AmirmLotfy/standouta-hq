@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+/* Standouta HQ: the public site's flat identity, set on a warm dark ground.
+   Palette from standouta.com (brand.ts): mineral, ink, line, citron, coral, blue. */
+@theme {
+  --font-sans: var(--font-bricolage), var(--font-alexandria), ui-sans-serif, system-ui, sans-serif;
+  --font-arabic: var(--font-alexandria), var(--font-bricolage), ui-sans-serif, sans-serif;
+
+  --color-ink: #141513;
+  --color-panel: #1c1d1b;
+  --color-raised: #242522;
+  --color-line: #31332f;
+  --color-mineral: #e8e9e3;
+  --color-citron: #e5f06a;
+  --color-coral: #f08472;
+  --color-blue: #99c3e8;
+  --color-brand: #e5f06a;
+
+  /* Warm neutrals instead of cold zinc. */
+  --color-zinc-50: #f4f5f1;
+  --color-zinc-100: #e8e9e3;
+  --color-zinc-200: #d8dad2;
+  --color-zinc-300: #c6c8c0;
+  --color-zinc-400: #a2a59c;
+  --color-zinc-500: #80837a;
+  --color-zinc-600: #60635c;
+  --color-zinc-700: #3d3f3a;
+  --color-zinc-800: #2a2b28;
+  --color-zinc-900: #1c1d1b;
+
+  /* Every accent in the app maps onto the three brand accents. */
+  --color-amber-100: #f5f9c9; --color-amber-200: #eef4a2; --color-amber-300: #e5f06a; --color-amber-400: #dbe852; --color-amber-500: #e5f06a;
+  --color-emerald-200: #eef4a2; --color-emerald-300: #e5f06a; --color-emerald-400: #e5f06a; --color-emerald-500: #e5f06a;
+  --color-rose-200: #f8c5bc; --color-rose-300: #f5a596; --color-rose-400: #f08472; --color-rose-500: #f08472;
+  --color-orange-300: #f5a596; --color-orange-400: #f08472; --color-orange-500: #f08472;
+  --color-sky-300: #b8d6f0; --color-sky-400: #99c3e8; --color-sky-500: #99c3e8;
+  --color-indigo-300: #b8d6f0; --color-indigo-500: #99c3e8;
+  --color-violet-300: #b8d6f0; --color-violet-400: #99c3e8; --color-violet-500: #99c3e8;
+  --color-fuchsia-300: #f5a596; --color-fuchsia-500: #f08472;
+}
+
+:root { color-scheme: dark; }
+html, body { background: var(--color-ink); color: var(--color-mineral); }
+body { -webkit-font-smoothing: antialiased; font-family: var(--font-sans); }
+::selection { background: var(--color-citron); color: #20211f; }
+:focus-visible { outline: 2px solid var(--color-blue); outline-offset: 2px; }
+
+@utility card { @apply rounded-[20px] border border-line bg-panel; }
+@utility btn { @apply inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition active:scale-[.98] disabled:opacity-50; }
+/* Filled citron for the one main action; dark ink text as on the site. */
+@utility btn-primary { @apply btn bg-citron text-[#20211f] hover:bg-[#eef4a2]; }
+/* The site's outlined button with a dot. */
+@utility btn-ghost { @apply btn border border-zinc-600 text-zinc-100 hover:border-zinc-300 hover:bg-white/[.03]; }
+@utility btn-soft { @apply btn bg-raised text-zinc-100 hover:bg-zinc-800; }
+@utility input { @apply w-full rounded-xl border border-line bg-ink px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-zinc-400; }
+@utility label { @apply mb-1 block text-xs font-medium uppercase tracking-[.08em] text-zinc-400; }
+@utility chip { @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium; }
+@utility h1 { @apply text-[1.75rem] font-semibold tracking-[-.02em] md:text-4xl; }
+@utility muted { @apply text-sm text-zinc-400; }
+@utility dot { @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-current; }
+@utility glow { background: none; }
+
+/* Side panel shown or hidden (desktop). */
+@media (min-width: 768px) {
+  [data-nav="hidden"] .hq-side { display: none; }
+  [data-nav="hidden"] .hq-main { margin-left: auto; padding-top: 4.5rem; }
+  [data-nav="hidden"] .hq-open { display: grid; }
+}
+.hq-main { transition: margin .2s ease; }
+
+[dir="rtl"], :lang(ar) { font-family: var(--font-arabic); }
+@media print { .no-print { display: none !important; } body { background: #fff; color: #111; } .card { border: none; background: #fff; } }
