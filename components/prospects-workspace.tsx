@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Search, Plus, Table2, Columns3, LayoutGrid, SlidersHorizontal, X, Star, Mail, Phone, MessageCircle, StickyNote,
-  ArrowUpDown, ArrowUp, ArrowDown, ExternalLink, Check, Download, Bookmark, Trash2, CalendarClock, UserRound, Tag, Hand,
+  ArrowUpDown, ArrowUp, ArrowDown, ExternalLink, Check, Download, Bookmark, Trash2, CalendarClock, UserRound, Tag, Shuffle, Loader2,
 } from "lucide-react";
+import { Dialog } from "@/components/doc-editor";
 import { STAGES, SERVICES, stageOf, type Stage } from "@/lib/types";
 import { StageBadge, Avatar } from "@/components/ui";
 import { Notes } from "@/components/notes";
-import { bulkProspects, setStage, setNextAction, saveView, deleteView, listNotes, type Note } from "@/app/actions";
+import { bulkProspects, setStage, setNextAction, saveView, deleteView, listNotes, smartAssign, type Note } from "@/app/actions";
 
 export type Row = {
   id: string; company: string; domain: string | null; website: string | null; city: string | null; country: string | null; industry: string | null;
@@ -57,7 +58,7 @@ const rel = (d: string | null) => {
 };
 const label = (s: string) => s.replace(/[-_]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
-const SCOPES: [string, string][] = [["all", "All"], ["mine", "Mine"], ["pool", "Unclaimed"], ["due", "Follow up due"], ["replied", "Replied"], ["hero", "Hero five"]];
+const SCOPES: [string, string][] = [["all", "All"], ["mine", "Mine"], ["pool", "Not assigned"], ["due", "Follow up due"], ["replied", "Replied"], ["hero", "Hero five"]];
 const SORTS: [string, string][] = [["updated", "Last updated"], ["company", "Company"], ["fit", "Fit"], ["next", "Next action"], ["contacted", "Last contacted"], ["stage", "Stage"], ["created", "Date added"], ["notes", "Notes"]];
 
 export function ProspectsWorkspace({ rows: initial, team, views: initialViews, me }: { rows: Row[]; team: Member[]; views: View[]; me: { id: string; lead: boolean } }) {
@@ -71,6 +72,7 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
   const [panel, setPanel] = useState(false);
   const [limit, setLimit] = useState(100);
   const [msg, setMsg] = useState<string | null>(null);
+  const [assign, setAssign] = useState(false);
   const [p, start] = useTransition();
   const searchRef = useRef<HTMLInputElement>(null);
   const byId = useMemo(() => Object.fromEntries(team.map((t) => [t.id, t])), [team]);
@@ -216,13 +218,14 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
               </button>
             ))}
           </div>
+          {me.lead && <button onClick={() => setAssign(true)} className="btn-ghost"><Shuffle size={15} /> Smart assign</button>}
           <Link href="/prospects/new" className="btn-primary"><Plus size={16} /> Add prospect</Link>
         </div>
       </div>
 
       {/* Scopes + saved views */}
       <div className="mb-3 flex items-center gap-2 overflow-x-auto pb-1">
-        {SCOPES.map(([v, l]) => (
+        {SCOPES.filter(([v]) => me.lead || !["mine", "pool"].includes(v)).map(([v, l]) => (
           <button key={v} onClick={() => set("scope", v)} className={`chip shrink-0 py-1.5 ${f.scope === v ? "bg-mineral text-[#20211f]" : "border border-zinc-700 text-zinc-400 hover:text-zinc-200"}`}>
             {v === "hero" && <Star size={12} />}{l}
           </button>
@@ -286,7 +289,8 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
             <select defaultValue="" disabled={p} onChange={(e) => { const v = e.target.value; if (v) bulk({ owner: v === "none" ? null : v }, { owner_id: v === "none" ? null : v }); e.target.value = ""; }} className="input w-auto rounded-full py-1.5 text-sm">
               <option value="">Give to</option>{team.filter((t) => t.role !== "owner").map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}<option value="none">Nobody (back to the pool)</option>
             </select>
-          ) : <button className="btn-ghost py-1.5 text-sm" disabled={p} onClick={() => bulk({ claim: true }, { owner_id: me.id })}><Hand size={14} /> Claim</button>}
+          ) : null}
+          {me.lead && <button className="btn-ghost py-1.5 text-sm" onClick={() => setAssign(true)}><Shuffle size={14} /> Smart assign</button>}
           <button className="btn-ghost py-1.5 text-sm" disabled={p} onClick={() => { const t = prompt("Tag to add (for example: ramadan, ksa-food, warm):"); if (t) bulk({ tag: t }, {}); }}><Tag size={14} /> Tag</button>
           <button className="btn-ghost py-1.5 text-sm" onClick={exportCsv}><Download size={14} /> Export</button>
           <button className="ml-auto px-2 text-xs text-zinc-500 hover:text-mineral" onClick={() => setSelected(new Set())}>Clear</button>
@@ -351,6 +355,8 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
         <div className="mt-4 text-center"><button className="btn-ghost" onClick={() => setLimit((l) => l + 100)}>Show {Math.min(100, filtered.length - limit)} more</button></div>
       )}
 
+      {assign && <SmartAssign team={team} ids={selected.size ? [...selected] : filtered.filter((r) => !r.owner_id).map((r) => r.id)} fromSelection={selected.size > 0}
+        onClose={() => setAssign(false)} onDone={(counts) => { setAssign(false); setSelected(new Set()); setMsg(`Assigned: ${Object.entries(counts).map(([u, n]) => `${byId[u]?.name.split(" ")[0] ?? "?"} ${n}`).join(", ")}.`); router.refresh(); }} />}
       {peekRow && <Peek r={peekRow} owner={peekRow.owner_id ? byId[peekRow.owner_id] : undefined} me={me} onClose={() => setPeek(null)} onMove={moveStage}
         onNext={(at) => { patchRows([peekRow.id], { next_action_at: at }); start(async () => { const r = await setNextAction(peekRow.id, at); if (!r.ok) setMsg(r.error); }); }}
         onNote={(n) => patchRows([peekRow.id], { n_notes: peekRow.n_notes + 1, last_note: n.body.slice(0, 140) })} />}
@@ -493,7 +499,7 @@ function Peek({ r, owner, me, onClose, onMove, onNext, onNote }: { r: Row; owner
   const [notes, setNotes] = useState<Note[] | null>(null);
   useEffect(() => { let live = true; setNotes(null); listNotes(r.id).then((n) => live && setNotes(JSON.parse(JSON.stringify(n)))); return () => { live = false; }; }, [r.id]);
   const nextVal = r.next_action_at ? new Date(new Date(r.next_action_at).getTime() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10) : "";
-  const canEdit = me.lead || !r.owner_id || r.owner_id === me.id;
+  const canEdit = me.lead || r.owner_id === me.id;
   return (
     <>
       <div className="fixed inset-0 z-40 bg-black/50 md:bg-black/30" onClick={onClose} />
@@ -533,3 +539,25 @@ function Peek({ r, owner, me, onClose, onMove, onNext, onNote }: { r: Row; owner
   );
 }
 
+
+function SmartAssign({ team, ids, fromSelection, onClose, onDone }: { team: Member[]; ids: string[]; fromSelection: boolean; onClose: () => void; onDone: (c: Record<string, number>) => void }) {
+  const workers = team.filter((t) => t.role !== "owner");
+  const [people, setPeople] = useState<string[]>(workers.filter((t) => t.role === "member").map((t) => t.id));
+  const [group, setGroup] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const [p, start] = useTransition();
+  return (
+    <Dialog title="Smart assign" onClose={onClose}>
+      <p className="text-sm text-zinc-400">{ids.length} {fromSelection ? "selected" : "not-yet-assigned"} prospect{ids.length === 1 ? "" : "s"} will be shared out. People with fewer open prospects get more, so the load evens out, and nobody's list overlaps with anyone else's.</p>
+      <div className="mt-4 label">Share between</div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {workers.map((t) => <button key={t.id} onClick={() => setPeople((x) => (x.includes(t.id) ? x.filter((y) => y !== t.id) : [...x, t.id]))} className={`chip py-1.5 ${people.includes(t.id) ? "bg-mineral text-[#20211f]" : "border border-zinc-700 text-zinc-400"}`}>{people.includes(t.id) && <Check size={12} />}{t.name}</button>)}
+      </div>
+      <label className="mt-4 flex items-start gap-2 text-sm text-zinc-300"><input type="checkbox" checked={group} onChange={(e) => setGroup(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[#e5f06a]" /><span>Keep each city and industry with one person<span className="block text-xs text-zinc-500">For example, all Riyadh real estate goes to the same person, so they build a feel for that market.</span></span></label>
+      {err && <p className="mt-3 text-sm text-coral">{err}</p>}
+      <div className="mt-5 flex justify-end gap-2"><button onClick={onClose} className="btn-ghost">Cancel</button>
+        <button disabled={p || !ids.length || !people.length} onClick={() => start(async () => { const r = await smartAssign(ids, people, { group, onlyUnassigned: !fromSelection }); if (!r.ok) return setErr(r.error); onDone(r.data); })} className="btn-primary">{p ? <Loader2 size={15} className="animate-spin" /> : <Shuffle size={15} />} Assign {ids.length}</button>
+      </div>
+    </Dialog>
+  );
+}

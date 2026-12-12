@@ -22,11 +22,11 @@ async function points(key: string) {
 async function log(prospectId: string | null, actor: string, kind: string, pts = 0, meta: object = {}) {
   await q("insert into activities (prospect_id, actor_id, kind, points, meta) values ($1,$2,$3,$4,$5)", [prospectId, actor, kind, pts, meta]);
 }
-/** Members may change prospects in the pool or their own; leads may change any. */
+/** Nouran (and Amir) hand out prospects; Shahd and Osama work only the ones given to them, so their work never overlaps. */
 async function canEditProspect(me: Me, id: string) {
   if (isLead(me.role)) return true;
   const p = await one<{ owner_id: string | null }>("select owner_id from prospects where id = $1", [id]);
-  return !!p && (p.owner_id === null || p.owner_id === me.user_id);
+  return !!p && p.owner_id === me.user_id;
 }
 async function mustEdit(me: Me, id: string) {
   if (!(await canEditProspect(me, id))) throw new Error("This prospect belongs to someone else. Ask Nouran to move it to you.");
@@ -46,20 +46,21 @@ export async function addProspect(f: FormData) {
     `insert into prospects (company, website, domain, industry, city, country, linkedin, socials, emails, phones, owner_id, created_by, source)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'manual') returning id`,
     [s(f, "company"), website, domain, s(f, "industry"), s(f, "city"), s(f, "country") ?? "SA", s(f, "linkedin"), list(s(f, "socials")),
-     list(s(f, "emails")).map((e) => e.toLowerCase()), list(s(f, "phones")), f.get("claim") ? me.user_id : null, me.user_id],
+     list(s(f, "emails")).map((e) => e.toLowerCase()), list(s(f, "phones")), f.get("claim") || !isLead(me.role) ? me.user_id : null, me.user_id],
   );
   redirect(`/prospects/${row!.id}`);
 }
 
 export async function claimProspect(id: string) {
   const me = await getMe();
+  if (!isLead(me.role)) throw new Error("Nouran assigns prospects. Ask her for this one.");
   await q("update prospects set owner_id = $2 where id = $1 and owner_id is null", [id, me.user_id]);
   back(id);
 }
 
 export async function assignProspect(id: string, owner: string | null) {
   const me = await getMe();
-  if (!isLead(me.role)) throw new Error("Only Amir or Nouran can reassign prospects.");
+  if (!isLead(me.role)) throw new Error("Only Nouran (or Amir) assigns prospects.");
   const p = await one<{ company: string }>("update prospects set owner_id = $2 where id = $1 returning company", [id, owner || null]);
   if (p && owner && owner !== me.user_id)
     await notify([owner], "tasks", { title: "New prospect for you", body: `${me.full_name} gave you ${p.company}.`, url: `/prospects/${id}`, tag: `prospect-${id}` });
@@ -300,22 +301,22 @@ export async function pinNote(id: string, pinned: boolean): Promise<Result> {
 // ---------- Tasks & calendar ----------
 export async function addTask(f: FormData) {
   const me = await getMe();
+  if (!isLead(me.role)) throw new Error("Only Amir or Nouran add tasks.");
   const assignee = s(f, "assignee_id") ?? me.user_id;
-  if (!isLead(me.role) && assignee !== me.user_id) throw new Error("Only Amir or Nouran can give tasks to others.");
   await q(`insert into tasks (title, notes, assignee_id, due_at, prospect_id, project_id, priority, is_private, created_by)
            values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [s(f, "title"), s(f, "notes"), assignee, s(f, "due_at") ? new Date(s(f, "due_at")!) : null, s(f, "prospect_id"), s(f, "project_id"),
-     Number(s(f, "priority") ?? 2), me.role === "owner" && f.get("is_private") === "on", me.user_id]);
+     Number(s(f, "priority") ?? 3), me.role === "owner" && f.get("is_private") === "on", me.user_id]);
   if (assignee !== me.user_id)
     await notify([assignee], "tasks", { title: `New task from ${me.full_name.split(" ")[0]}`, body: s(f, "title")!, url: "/tasks" });
   revalidatePath("/tasks"); revalidatePath("/");
   const b = s(f, "back"); if (b) revalidatePath(b);
 }
-export async function setTaskStatus(id: string, status: "todo" | "doing" | "done") {
+export async function setTaskStatus(id: string, status: "todo" | "doing" | "review" | "done") {
   const me = await getMe();
   const t = await one<{ assignee_id: string; created_by: string; is_private: boolean }>("select assignee_id, created_by, is_private from tasks where id = $1", [id]);
   if (!t) return;
-  const ok = me.role === "owner" || (!t.is_private && (isLead(me.role) || t.assignee_id === me.user_id || t.created_by === me.user_id));
+  const ok = me.role === "owner" || (!t.is_private && (isLead(me.role) || t.assignee_id === me.user_id));
   if (!ok) throw new Error("Not your task");
   await q("update tasks set status = $2, done_at = case when $2 = 'done' then now() else null end where id = $1", [id, status]);
   revalidatePath("/tasks"); revalidatePath("/"); revalidatePath("/clients");
@@ -457,7 +458,7 @@ export async function sendTestPush(): Promise<Result<number>> {
 }
 export async function saveNotifyPrefs(prefs: Partial<Record<NotifyKind, boolean>>) {
   const me = await getMe();
-  const keys: NotifyKind[] = ["replies", "tasks", "meetings", "followups", "wins", "digest", "clients"];
+  const keys: NotifyKind[] = ["replies", "tasks", "meetings", "followups", "wins", "digest", "clients", "chat"];
   const clean = Object.fromEntries(keys.map((k) => [k, prefs[k] !== false]));
   await q("update members set notify = $2 where user_id = $1", [me.user_id, clean]);
   revalidatePath("/settings");
@@ -548,6 +549,7 @@ export async function bulkProspects(ids: string[], change: { stage?: Stage; owne
         await notify([change.owner], "tasks", { title: `${n} prospect${n > 1 ? "s" : ""} for you`, body: `${me.full_name.split(" ")[0]} gave you ${n} compan${n > 1 ? "ies" : "y"}.`, url: "/prospects?scope=mine" });
     }
     if (change.claim) {
+      if (!isLead(me.role)) return { ok: false, error: "Nouran assigns prospects. Ask her for these." };
       const r = await q("update prospects set owner_id = $2 where id = any($1::uuid[]) and owner_id is null returning id", [ids, me.user_id]);
       n = r.length;
     }
@@ -557,13 +559,51 @@ export async function bulkProspects(ids: string[], change: { stage?: Stage; owne
     }
     if (change.tag) {
       const t = change.tag.trim().toLowerCase().slice(0, 30);
-      const r = await q("update prospects set tags = array(select distinct unnest(tags || array[$2::text])) where id = any($1::uuid[]) returning id", [ids, t]);
+      const r = await q(`update prospects set tags = array(select distinct unnest(tags || array[$2::text])) where id = any($1::uuid[]) ${isLead(me.role) ? "" : "and owner_id = $3"} returning id`, isLead(me.role) ? [ids, t] : [ids, t, me.user_id]);
       n = r.length;
     }
     back();
     return { ok: true, data: n };
   } catch (e) { return fail(e); }
 }
+/**
+ * Smart assign: shares prospects out between the chosen people, evening out how many open prospects each already has.
+ * With "group", companies in the same city and industry go to the same person, so one person owns a whole segment.
+ */
+export async function smartAssign(ids: string[], people: string[], o: { group?: boolean; onlyUnassigned?: boolean } = {}): Promise<Result<Record<string, number>>> {
+  try {
+    const me = await getMe();
+    if (!isLead(me.role)) return { ok: false, error: "Only Nouran (or Amir) assigns prospects." };
+    if (!ids.length || !people.length) return { ok: false, error: "Pick prospects and at least one person." };
+    const valid = (await q<{ user_id: string }>("select user_id from members where is_active and user_id = any($1)", [people])).map((x) => x.user_id);
+    if (!valid.length) return { ok: false, error: "Pick at least one active person." };
+    const rows = await q<{ id: string; city: string | null; industry: string | null; owner_id: string | null; fit_class: number | null }>(
+      "select id, city, industry, owner_id, fit_class from prospects where id = any($1::uuid[]) and do_not_contact is null order by fit_class desc nulls last, company", [ids]);
+    const todo = o.onlyUnassigned ? rows.filter((r) => !r.owner_id) : rows;
+    const load = new Map<string, number>(valid.map((u) => [u, 0]));
+    for (const r of await q<{ owner_id: string; n: number }>("select owner_id, count(*)::int n from prospects where owner_id = any($1) and stage not in ('won','lost','no_reply') group by owner_id", [valid])) load.set(r.owner_id, r.n);
+    const lightest = () => [...load.entries()].sort((a, b) => a[1] - b[1])[0][0];
+    const plan = new Map<string, string[]>(valid.map((u) => [u, []]));
+    const groups = new Map<string, typeof todo>();
+    for (const r of todo) { const k = o.group ? `${r.city ?? ""}|${r.industry ?? ""}` : r.id; groups.set(k, [...(groups.get(k) ?? []), r]); }
+    for (const g of [...groups.values()].sort((a, b) => b.length - a.length)) {
+      const who = lightest();
+      plan.get(who)!.push(...g.map((x) => x.id));
+      load.set(who, load.get(who)! + g.length);
+    }
+    const out: Record<string, number> = {};
+    for (const [who, list] of plan) {
+      if (!list.length) continue;
+      await q("update prospects set owner_id = $2 where id = any($1::uuid[])", [list, who]);
+      out[who] = list.length;
+      if (who !== me.user_id) await notify([who], "tasks", { title: `${list.length} prospect${list.length > 1 ? "s" : ""} for you`, body: `${me.full_name.split(" ")[0]} gave you ${list.length} compan${list.length > 1 ? "ies" : "y"}.`, url: "/prospects?scope=mine" });
+    }
+    await log(null, me.user_id, "assigned", 0, { counts: out });
+    back();
+    return { ok: true, data: out };
+  } catch (e) { return fail(e); }
+}
+
 export async function setNextAction(id: string, at: string | null): Promise<Result> {
   try {
     const me = await getMe(); await mustEdit(me, id);

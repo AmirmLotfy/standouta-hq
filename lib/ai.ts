@@ -174,3 +174,70 @@ export async function draftCoverEmail(o: { kind: string; language: "en" | "ar"; 
   if (!res.parsed_output) throw new Error("Claude returned no email. Try again.");
   return res.parsed_output;
 }
+
+// ---------- Team tools ----------
+async function structured<T extends z.ZodType>(schema: T, system: string, prompt: string, effort: "low" | "medium" = "low", maxTokens = 3000): Promise<z.infer<T>> {
+  const client = await claude();
+  for (const model of [OUTREACH_MODEL, FALLBACK_MODEL]) {
+    const res = await client.messages.parse({ model, max_tokens: maxTokens, system, output_config: { effort, format: zodOutputFormat(schema) }, messages: [{ role: "user", content: prompt }] });
+    if (res.stop_reason === "refusal") continue;
+    if (!res.parsed_output) throw new Error("Claude returned nothing. Try again.");
+    return res.parsed_output as z.infer<T>;
+  }
+  throw new Error("Claude declined this request. Reword it and try again.");
+}
+
+const TaskPlan = z.object({
+  title: z.string(),
+  description: z.string(),
+  checklist: z.array(z.string()),
+  labels: z.array(z.string()),
+  estimate_hours: z.number(),
+  priority: z.number(),
+});
+/** Turns a rough line into a clear task: a sharper title, what done looks like, steps, labels and an estimate. */
+export async function planTask(o: { title: string; notes?: string | null; assignee?: string | null; context?: string | null }) {
+  return structured(TaskPlan,
+    `You help the manager of Standouta, a digital studio in Cairo serving Saudi and Egyptian brands, write clear tasks for the team (business development, account management, social media and media buying).
+Return: a short action title (max 9 words, starts with a verb); a description of 2 to 4 sentences saying why it matters and what done looks like; 3 to 7 concrete checklist steps; 1 to 3 lowercase labels from: outreach, research, proposal, client, content, ads, design, dev, admin, follow-up; an estimate in hours (0.25 to 16); and a priority from 1 (urgent) to 4 (low).
+Keep the language of the input (Arabic stays Arabic). Never invent facts, names or numbers that are not given.`,
+    [`Task: ${o.title}`, o.notes && `Notes: ${o.notes}`, o.assignee && `For: ${o.assignee}`, o.context && `Context: ${o.context}`].filter(Boolean).join("\n"));
+}
+
+const ChatSummary = z.object({ summary: z.string(), decisions: z.array(z.string()), open_questions: z.array(z.string()), action_items: z.array(z.object({ who: z.string(), what: z.string() })) });
+export async function summariseChat(lines: string[]) {
+  return structured(ChatSummary,
+    `Summarise a team chat for someone catching up. Be brief and concrete: a 2 to 3 sentence summary, then decisions made, questions still open, and action items with who owns them (use the names in the chat). Empty lists are fine. Keep the chat's language. Don't invent anything.`,
+    lines.join("\n"));
+}
+
+const BriefDraft = z.object({ why_them: z.string(), what_we_know: z.string(), plan: z.string(), offer: z.string(), est_value: z.number(), currency: z.string() });
+/** Nouran's brief to Amir on a high-value prospect, drafted from what the team already found. */
+export async function draftBrief(o: { company: string; facts: string[]; notes: string[]; services: string[] }) {
+  return structured(BriefDraft,
+    `You help Standouta's sales manager brief the founder on a high-value prospect before anyone contacts them. Standouta builds websites, e-commerce, apps, AI automation, branding, social media, content and paid ads for brands in Saudi Arabia and Egypt.
+Write for a busy founder, plain text, short lines:
+- why_them: 2 to 3 sentences on why this prospect is worth special effort, from the facts only.
+- what_we_know: bullet-style lines (each starting "- ") of the most useful facts.
+- plan: numbered steps of what to prepare or do before the first contact (e.g. a mini audit, a concept, the right person to reach, timing), 3 to 6 steps.
+- offer: the one offer to lead with and why, 1 to 2 sentences.
+- est_value and currency: a rough first-project value only if the facts support one, otherwise 0; currency SAR for Saudi, EGP for Egypt, else USD.
+Never invent facts, numbers or names.`,
+    [`Company: ${o.company}`, o.facts.length ? `Facts:\n- ${o.facts.join("\n- ")}` : "", o.notes.length ? `Team notes:\n- ${o.notes.join("\n- ")}` : "", o.services.length ? `Services that might fit: ${o.services.join(", ")}` : ""].filter(Boolean).join("\n\n"), "medium");
+}
+
+const Insights = z.object({
+  headline: z.string(),
+  wins: z.array(z.string()),
+  watch: z.array(z.string()),
+  suggestions: z.array(z.object({ title: z.string(), why: z.string() })),
+});
+export type InsightsOut = z.infer<typeof Insights>;
+/** Coaching notes from HQ's own numbers. Supportive, specific, about the work and never the person's character. */
+export async function activityInsights(o: { who: string; scope: "member" | "team"; data: string }) {
+  return structured(Insights,
+    `You are a supportive coach for Standouta's small sales and account team. You get numbers recorded inside Standouta HQ only: time active in HQ, prospects researched, emails sent, replies, meetings, stage changes, tasks and tickets.
+Write: a one-sentence headline; 1 to 3 wins; 0 to 3 things to watch (work patterns, never character or personality judgments, never health or private life); and 2 to 4 concrete suggestions for the coming week, each with a short why that cites the numbers.
+Time in HQ is not the same as effort: say so if you mention it, and focus on outcomes. Be warm and direct. Write in English. Don't invent numbers.`,
+    `${o.scope === "team" ? "Team" : "Person"}: ${o.who}\n\n${o.data}`, "medium");
+}

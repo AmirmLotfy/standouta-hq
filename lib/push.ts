@@ -1,7 +1,7 @@
 import webpush from "web-push";
 import { q } from "@/lib/db";
 
-export type NotifyKind = "replies" | "tasks" | "meetings" | "followups" | "wins" | "digest" | "clients";
+export type NotifyKind = "replies" | "tasks" | "meetings" | "followups" | "wins" | "digest" | "clients" | "chat";
 export type PushMessage = { title: string; body: string; url?: string; tag?: string };
 
 let configured: boolean | null = null;

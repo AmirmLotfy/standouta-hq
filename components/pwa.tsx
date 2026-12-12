@@ -59,7 +59,7 @@ export function InstallCard({ compact = false }: { compact?: boolean }) {
   return <p className="flex items-center gap-2 text-sm text-zinc-400"><Smartphone size={15} className="shrink-0" /> Open this page in Chrome or Edge on your computer or Android phone to install it. On iPhone, use Safari.</p>;
 }
 
-type Prefs = Record<"replies" | "tasks" | "meetings" | "followups" | "wins" | "digest" | "clients", boolean>;
+type Prefs = Record<"replies" | "tasks" | "meetings" | "followups" | "wins" | "digest" | "clients" | "chat", boolean>;
 const LABELS: [keyof Prefs, string, string][] = [
   ["replies", "Replies", "When a prospect of yours writes back"],
   ["meetings", "Meetings", "An hour before, and when someone books one"],
@@ -67,6 +67,7 @@ const LABELS: [keyof Prefs, string, string][] = [
   ["followups", "Follow-ups", "When automatic follow-ups go out or fail"],
   ["wins", "Wins", "When anyone on the team closes a deal"],
   ["clients", "Clients", "When a client opens, accepts or signs a document, or sends a request"],
+  ["chat", "Chat and tickets", "Direct messages, when someone mentions you, tickets given to you, and briefs"],
   ["digest", "Morning summary", "Your day, each morning"],
 ];
 

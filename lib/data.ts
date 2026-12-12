@@ -1,8 +1,8 @@
 import { q, one } from "@/lib/db";
 import type { Me } from "@/lib/me";
 
-export type Member = { user_id: string; full_name: string; email: string; role: "owner" | "manager" | "member"; color: string; title: string | null; monthly_contact_target: number; is_active: boolean; send_as: string | null };
-export const members = () => q<Member>("select * from members where is_active order by case role when 'owner' then 0 when 'manager' then 1 else 2 end, full_name");
+export type Member = { user_id: string; full_name: string; email: string; role: "owner" | "manager" | "member"; color: string; title: string | null; monthly_contact_target: number; is_active: boolean; send_as: string | null; avatar_v: string | null; onboarded_at: string | null };
+export const members = () => q<Member>("select user_id, full_name, email, role, color, title, monthly_contact_target, is_active, send_as, onboarded_at, left(md5(avatar), 8) avatar_v from members where is_active order by case role when 'owner' then 0 when 'manager' then 1 else 2 end, full_name");
 
 export async function settings() {
   const rows = await q<{ key: string; value: any }>("select key, value from settings");

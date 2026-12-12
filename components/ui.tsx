@@ -7,7 +7,12 @@ export function StageBadge({ stage }: { stage: Stage }) {
   return <span className={`chip ${s.tone}`}>{s.label}</span>;
 }
 
-export function Avatar({ name, color, size = 28 }: { name: string; color?: string | null; size?: number }) {
+/** Pass id to show the person's photo (the route falls back to their initials); v changes when the photo does. */
+export function Avatar({ name, color, size = 28, id, v }: { name: string; color?: string | null; size?: number; id?: string | null; v?: string | null }) {
+  if (id) return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={`/api/avatar/${encodeURIComponent(id)}${v ? `?v=${v}` : ""}`} alt={name} title={name} width={size} height={size} loading="lazy" className="inline-block shrink-0 rounded-full object-cover" style={{ width: size, height: size, background: color ?? "#e5f06a" }} />
+  );
   return (
     <span className="inline-grid shrink-0 place-items-center rounded-full text-[11px] font-semibold text-[#20211f]" style={{ width: size, height: size, background: color ?? "#e5f06a" }} title={name}>
       {initials(name)}

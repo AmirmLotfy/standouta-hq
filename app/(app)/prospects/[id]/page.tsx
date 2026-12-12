@@ -9,7 +9,7 @@ import { members, settings, emailScope, taskScope } from "@/lib/data";
 import { addContact, logCall, addTask, addEvent, updateDeal, type Note } from "@/app/actions";
 import { Notes } from "@/components/notes";
 import { Section, Avatar, Empty } from "@/components/ui";
-import { StagePicker, HeroToggle, OwnerSelect, ClaimButton, DoNotContact } from "@/components/prospect-actions";
+import { StagePicker, HeroToggle, OwnerSelect, DoNotContact } from "@/components/prospect-actions";
 import { ResearchForm } from "@/components/research-form";
 import { Composer } from "@/components/composer";
 import { ScheduledEmail } from "@/components/scheduled-email";
@@ -20,6 +20,8 @@ import type { Stage } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 const KIND: Record<string, string> = { researched: "Researched", email_sent: "Sent first email", follow_up_sent: "Follow-up sent", reply: "Got a reply", meeting: "Meeting booked", proposal: "Proposal sent", won: "Won", lost: "Lost", stage: "Moved stage", call: "Call", note: "Note", hero_picked: "Picked as hero" };
+
+const BRIEF_LABEL: Record<string, string> = { draft: "Draft", sent: "With Amir", approved: "Approved", changes: "Changes asked", parked: "Parked" };
 
 export default async function ProspectPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ dup?: string }> }) {
   const me = await getMe();
@@ -37,7 +39,9 @@ export default async function ProspectPage({ params, searchParams }: { params: P
     q<Note>(`select n.id, n.body, n.pinned, n.author_id, m.full_name author_name, m.color author_color, n.created_at, n.updated_at
              from notes n left join members m on m.user_id = n.author_id where n.prospect_id = $1 order by n.pinned desc, n.created_at desc`, [id]),
   ]);
-  const canEdit = isLead(me.role) || !p.owner_id || p.owner_id === me.user_id;
+  if (!isLead(me.role) && p.owner_id !== me.user_id) notFound(); // Shahd and Osama see only the prospects given to them
+  const canEdit = isLead(me.role) || p.owner_id === me.user_id;
+  const briefs = isLead(me.role) ? await q<{ id: string; why_them: string; status: string }>("select id, why_them, status from prospect_briefs where prospect_id = $1 order by created_at desc limit 5", [id]) : [];
   const defaultTo = contacts.find((c) => c.email)?.email ?? p.emails?.[0] ?? "";
   const saved = (await q<{ ai_model: string; subject: string; body: string }>("select ai_model, subject, body from emails where prospect_id = $1 and status = 'draft' and ai_model like 'earlier-app:%' order by ai_model desc", [id])).map((d) => ({ lang: d.ai_model.split(":")[1], subject: d.subject, body: d.body }));
   const client = await one<{ id: string; status: string }>("select id, status from clients where prospect_id = $1", [id]);
@@ -66,7 +70,7 @@ export default async function ProspectPage({ params, searchParams }: { params: P
             {client && <Link href={`/clients/${client.id}`} className="btn-ghost py-1.5 text-sm"><Building2 size={14} /> {client.status === "lead" ? "Client (not signed yet)" : "Client page"}</Link>}
             {lists && ["replied", "meeting", "proposal", "won"].includes(p.stage) && <NewDoc clients={client ? [{ id: client.id, name: p.company }] : []} prospects={client ? [] : [{ id, company: p.company }]} defaultKind="quote" label="Make a quote" className="btn-primary py-1.5 text-sm" templates={lists.templates} contractTemplates={lists.contractTemplates} defaultClient={client?.id} defaultProspect={client ? undefined : id} language={isArabic(p.company) ? "ar" : "en"} />}
             {canEdit && <HeroToggle id={id} on={p.is_hero} idea={p.hero_idea} />}
-            {isLead(me.role) ? <OwnerSelect id={id} owner={p.owner_id} team={team} /> : p.owner_id ? <span className="inline-flex items-center gap-2 text-sm"><Avatar name={p.owner_name} color={p.owner_color} size={24} /> {p.owner_name}</span> : <ClaimButton id={id} />}
+            {isLead(me.role) ? <OwnerSelect id={id} owner={p.owner_id} team={team} /> : p.owner_id ? <span className="inline-flex items-center gap-2 text-sm"><Avatar name={p.owner_name} color={p.owner_color} size={24} /> {p.owner_name}</span> : null}
           </div>
         </div>
         {p.is_hero && p.hero_idea && <p className="mt-3 rounded-xl bg-amber-300/10 p-3 text-sm text-amber-100">Hero idea: {p.hero_idea}</p>}
@@ -157,12 +161,25 @@ export default async function ProspectPage({ params, searchParams }: { params: P
           </Section>
 
           <Section title="Tasks">
-            {tasks.map((t) => <div key={t.id} className="flex gap-2 py-1 text-sm"><TaskCheck id={t.id} done={t.status === "done"} /><span className={t.status === "done" ? "text-zinc-500 line-through" : ""}>{t.title}</span></div>)}
-            <form action={addTask} className="mt-2 flex gap-2">
-              <input type="hidden" name="prospect_id" value={id} /><input type="hidden" name="back" value={`/prospects/${id}`} />
-              <input name="title" placeholder="Add a task" className="input" required /><button className="btn-soft">Add</button>
-            </form>
+            {tasks.length === 0 && <p className="muted">No tasks on this prospect.</p>}
+            {tasks.map((t) => <div key={t.id} className="flex gap-2 py-1 text-sm"><TaskCheck id={t.id} done={t.status === "done"} /><Link href={`/tasks?open=${t.id}`} className={`hover:text-mineral ${t.status === "done" ? "text-zinc-500 line-through" : ""}`}>{t.title}</Link></div>)}
+            {isLead(me.role) && (
+              <form action={addTask} className="mt-2 flex gap-2">
+                <input type="hidden" name="prospect_id" value={id} /><input type="hidden" name="back" value={`/prospects/${id}`} />
+                <input type="hidden" name="assignee_id" value={p.owner_id ?? me.user_id} />
+                <input name="title" placeholder={p.owner_name ? `Task for ${p.owner_name.split(" ")[0]}` : "Add a task"} className="input" required /><button className="btn-soft">Add</button>
+              </form>
+            )}
           </Section>
+
+          {isLead(me.role) && (
+            <Section title="Brief for Amir">
+              {briefs.length === 0 ? <p className="muted mb-2">Worth special effort? Tell Amir why, and what to prepare before anyone contacts them.</p> : (
+                <ul className="mb-2 space-y-1.5">{briefs.map((b) => <li key={b.id}><Link href={`/briefs?open=${b.id}`} className="flex items-center justify-between gap-2 text-sm hover:text-mineral"><span className="truncate">{b.why_them}</span><span className="chip shrink-0 bg-raised text-[11px] text-zinc-400">{BRIEF_LABEL[b.status] ?? b.status}</span></Link></li>)}</ul>
+              )}
+              <Link href={`/briefs?new=${id}`} className="btn-soft text-sm">{briefs.length ? "Write another brief" : "Write a brief"}</Link>
+            </Section>
+          )}
 
           <Section title="Activity">
             <ul className="space-y-2">

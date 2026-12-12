@@ -4,21 +4,26 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { Wordmark, Mark } from "./brand";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { Home, BellRing, Plug, Target, CheckSquare, CalendarDays, Briefcase, FileText, Wallet, Users, LogOut } from "lucide-react";
+import { Home, BellRing, Plug, Target, CheckSquare, CalendarDays, Briefcase, FileText, Wallet, Users, LogOut, Inbox, MessagesSquare, Activity, FileSearch } from "lucide-react";
+import { Avatar } from "./ui";
 
 const ITEMS = [
   { href: "/", label: "Home", icon: Home },
   { href: "/prospects", label: "Prospects", icon: Target },
+  { href: "/inbox", label: "Email", icon: Inbox },
+  { href: "/chat", label: "Chat & tickets", icon: MessagesSquare },
   { href: "/tasks", label: "Tasks", icon: CheckSquare },
+  { href: "/briefs", label: "Briefs", icon: FileSearch, lead: true },
   { href: "/calendar", label: "Calendar", icon: CalendarDays },
   { href: "/clients", label: "Clients", icon: Briefcase },
   { href: "/docs", label: "Quotes & invoices", icon: FileText },
   { href: "/money", label: "Money & KPIs", icon: Wallet },
+  { href: "/activity", label: "My activity", icon: Activity },
   { href: "/team", label: "Team", icon: Users, lead: true },
   { href: "/connections", label: "Connections", icon: Plug, owner: true },
   { href: "/settings", label: "App & notifications", icon: BellRing },
 ];
-const MOBILE = ["/", "/prospects", "/tasks", "/calendar", "/money"];
+const MOBILE = ["/", "/prospects", "/chat", "/tasks", "/calendar"];
 
 /** Shows or hides the desktop side panel; the choice is kept in a cookie so the page loads the same way next time. */
 function setNav(hidden: boolean) {
@@ -42,7 +47,7 @@ export function NavToggle() {
   );
 }
 
-export function Nav({ name, role, signOutAction }: { name: string; role: string; signOutAction: () => Promise<void> }) {
+export function Nav({ name, role, signOutAction, meId, avatarV, badges = {} }: { name: string; role: string; signOutAction: () => Promise<void>; meId?: string; avatarV?: string | null; badges?: Record<string, number> }) {
   const path = usePathname();
   const active = (h: string) => (h === "/" ? path === "/" : path.startsWith(h));
   const items = ITEMS.filter((i) => (!i.lead || role !== "member") && (!i.owner || role === "owner"));
@@ -61,20 +66,22 @@ export function Nav({ name, role, signOutAction }: { name: string; role: string;
         <nav className="flex flex-1 flex-col gap-1">
           {items.map(({ href, label, icon: I }) => (
             <Link key={href} href={href} className={`flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition ${active(href) ? "bg-raised text-mineral" : "text-zinc-400 hover:bg-white/[.03] hover:text-zinc-100"}`}>
-              <I size={17} className={active(href) ? "text-citron" : ""} /> <span className="flex-1">{label}</span>{active(href) && <span className="dot text-citron" />}
+              <I size={17} className={active(href) ? "text-citron" : ""} /> <span className="flex-1">{label}</span>{badges[href] ? <span className="grid h-5 min-w-5 place-items-center rounded-full bg-citron px-1 text-[10px] font-semibold text-[#20211f]">{badges[href] > 99 ? "99+" : badges[href]}</span> : active(href) && <span className="dot text-citron" />}
             </Link>
           ))}
         </nav>
         <form action={signOutAction} className="border-t border-line pt-3">
-          <div className="px-2 text-sm">{name}</div>
-          <div className="px-2 text-xs capitalize text-zinc-500">{role}</div>
+          <Link href="/settings" className="flex items-center gap-2.5 rounded-xl px-2 py-1 hover:bg-white/[.03]">
+            {meId && <Avatar name={name} id={meId} v={avatarV} size={30} />}
+            <span className="min-w-0"><span className="block truncate text-sm">{name}</span><span className="block text-xs capitalize text-zinc-500">{role}</span></span>
+          </Link>
           <button className="mt-2 flex items-center gap-2 px-2 text-xs text-zinc-500 hover:text-zinc-200"><LogOut size={14} /> Sign out</button>
         </form>
       </aside>
       <nav className="no-print fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-ink/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
         {items.filter((i) => MOBILE.includes(i.href)).map(({ href, label, icon: I }) => (
           <Link key={href} href={href} className={`flex flex-col items-center gap-1 py-2.5 text-[10px] ${active(href) ? "text-mineral" : "text-zinc-500"}`}>
-            <I size={20} className={active(href) ? "text-citron" : ""} /> {label.split(" ")[0]}
+            <span className="relative"><I size={20} className={active(href) ? "text-citron" : ""} />{badges[href] ? <span className="absolute -right-2 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-citron px-1 text-[9px] font-semibold text-[#20211f]">{badges[href] > 9 ? "9+" : badges[href]}</span> : null}</span> {label.split(" ")[0]}
           </Link>
         ))}
       </nav>

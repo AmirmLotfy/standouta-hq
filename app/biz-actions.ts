@@ -275,7 +275,7 @@ export async function requestToTask(id: string, assignee: string | null): Promis
     if (r.task_id) return ok(undefined);
     const who = (isLead(me.role) ? assignee : null) || me.user_id;
     const t = await one<{ id: string }>("insert into tasks (title, notes, assignee_id, created_by, project_id, priority) values ($1,$2,$3,$4,$5,$6) returning id",
-      [`Client request: ${r.title}`, r.body, who, me.user_id, r.project_id, r.priority === "urgent" ? 1 : 2]);
+      [`Client request: ${r.title}`, r.body, who, me.user_id, r.project_id, r.priority === "urgent" ? 1 : 3]);
     await q("update client_requests set task_id = $2, status = case when status = 'open' then 'in_progress' else status end where id = $1", [id, t!.id]);
     if (who !== me.user_id) await notify([who], "tasks", { title: "New task from a client request", body: r.title, url: "/tasks" });
     touch(r.client_id); revalidatePath("/tasks");

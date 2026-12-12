@@ -69,7 +69,7 @@ export async function portalNewRequest(r: { project_id?: string | null; kind: st
   const priority = ["low", "normal", "urgent"].includes(r.priority ?? "") ? r.priority : "normal";
   const am = project?.account_manager_id ?? (await one<{ account_manager_id: string | null }>("select account_manager_id from clients where id = $1", [u.client_id]))?.account_manager_id ?? null;
   const t = am ? await one<{ id: string }>("insert into tasks (title, notes, assignee_id, project_id, priority, due_at) values ($1,$2,$3,$4,$5, now() + interval '2 days') returning id",
-    [`${u.client_name}: ${title}`.slice(0, 200), body, am, project?.id ?? null, priority === "urgent" ? 1 : 2]) : null;
+    [`${u.client_name}: ${title}`.slice(0, 200), body, am, project?.id ?? null, priority === "urgent" ? 1 : 3]) : null;
   const row = await one<{ id: string }>("insert into client_requests (client_id, project_id, portal_user_id, kind, title, body, links, priority, task_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id",
     [u.client_id, project?.id ?? null, u.id, kind, title, body, links, priority, t?.id ?? null]);
   await tellTeam(u.client_id, { title: `${u.client_name}: new ${kind === "question" ? "question" : "request"}${priority === "urgent" ? " (urgent)" : ""}`, body: title, url: `/clients/${u.client_id}?tab=requests`, tag: `req-${row!.id}` }, [am]);

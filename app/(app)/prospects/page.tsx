@@ -17,7 +17,7 @@ export default async function Prospects() {
               (select count(*)::int from notes n where n.prospect_id = p.id) as n_notes,
               (select left(n.body, 140) from notes n where n.prospect_id = p.id order by n.pinned desc, n.created_at desc limit 1) as last_note,
               exists (select 1 from research r where r.prospect_id = p.id) as researched
-       from prospects p order by p.updated_at desc`),
+       from prospects p ${isLead(me.role) ? "" : "where p.owner_id = $1"} order by p.updated_at desc`, isLead(me.role) ? [] : [me.user_id]),
     members(),
     q<View>(`select id, name, query, shared, user_id = $1 as mine from saved_views where user_id = $1 or shared order by created_at`, [me.user_id]),
   ]);

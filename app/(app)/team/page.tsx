@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getMe, isLead } from "@/lib/me";
 import { q } from "@/lib/db";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function Team() {
   const me = await getMe();
   if (!isLead(me.role)) redirect("/");
-  const [team, cfg] = await Promise.all([q("select * from members order by is_active desc, case role when 'owner' then 0 when 'manager' then 1 else 2 end, full_name"), settings()]);
+  const [team, cfg] = await Promise.all([q("select user_id, full_name, email, role, title, send_as, signature, color, monthly_contact_target, is_active, onboarded_at, phone, left(md5(avatar), 8) avatar_v from members order by is_active desc, case role when 'owner' then 0 when 'manager' then 1 else 2 end, full_name"), settings()]);
   const owner = me.role === "owner";
   const POINTS = ["researched", "email_sent", "follow_up_sent", "call", "reply", "meeting", "proposal", "won", "hero_picked"];
   return (
@@ -21,7 +22,12 @@ export default async function Team() {
         <div className="space-y-3">
           {team.map((t) => (
             <details key={t.user_id} className="rounded-xl border border-line p-3">
-              <summary className="flex cursor-pointer items-center gap-3"><Avatar name={t.full_name} color={t.color} /><div className="flex-1"><div className="text-sm font-medium">{t.full_name}{!t.is_active && <span className="ml-2 text-xs text-zinc-500">paused</span>}</div><div className="text-xs capitalize text-zinc-500">{t.role} · {t.send_as ?? t.email}</div></div><span className="text-xs text-zinc-500">{t.monthly_contact_target}/month</span></summary>
+              <summary className="flex cursor-pointer items-center gap-3"><Avatar name={t.full_name} color={t.color} id={t.user_id} v={t.avatar_v} size={34} /><div className="flex-1"><div className="text-sm font-medium">{t.full_name}{!t.is_active && <span className="ml-2 text-xs text-zinc-500">paused</span>}{t.is_active && !t.onboarded_at && <span className="ml-2 text-xs text-citron">hasn&apos;t finished setup</span>}</div><div className="text-xs capitalize text-zinc-500">{t.role} · {t.send_as ?? t.email}</div></div><span className="text-xs text-zinc-500">{t.monthly_contact_target}/month</span></summary>
+              <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                <Link href={`/activity?who=${t.user_id}`} className="chip border border-zinc-700 py-1 text-zinc-300">Activity</Link>
+                {t.user_id !== me.user_id && <Link href={`/chat?dm=${t.user_id}`} className="chip border border-zinc-700 py-1 text-zinc-300">Message</Link>}
+                {t.phone && <a href={`tel:${t.phone}`} className="chip border border-zinc-700 py-1 text-zinc-300">{t.phone}</a>}
+              </div>
               <form action={updateMember.bind(null, t.user_id)} className="mt-3 grid gap-2 md:grid-cols-3">
                 <div><label className="label">Name</label><input name="full_name" defaultValue={t.full_name} className="input" /></div>
                 <div><label className="label">Title</label><input name="title" defaultValue={t.title ?? ""} className="input" placeholder="Business Development" /></div>
