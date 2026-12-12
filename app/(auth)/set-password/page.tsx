@@ -30,5 +30,5 @@ function Form() {
   );
 }
 export default function SetPassword() {
-  return <div className="glow grid min-h-dvh place-items-center px-4"><Suspense><Form /></Suspense></div>;
+  return <div className="grid min-h-dvh place-items-center px-4"><Suspense><Form /></Suspense></div>;
 }
