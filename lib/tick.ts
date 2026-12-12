@@ -10,7 +10,7 @@ import { notify } from "@/lib/push";
  */
 export async function tick() {
   const out = { replies: 0, sent: 0, failed: 0, noReply: 0 };
-  if (!mailReady()) return { ...out, note: "mail not configured" };
+  if (!(await mailReady())) return { ...out, note: "mail not configured" };
 
   // 1. replies
   const replyPts = (await one<{ v: number }>("select (value->>'reply')::int v from settings where key='points'"))?.v ?? 10;

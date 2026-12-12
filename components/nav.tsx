@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { Wordmark, Mark } from "./brand";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { Home, BellRing, Target, CheckSquare, CalendarDays, Briefcase, FileText, Wallet, Users, LogOut } from "lucide-react";
+import { Home, BellRing, Plug, Target, CheckSquare, CalendarDays, Briefcase, FileText, Wallet, Users, LogOut } from "lucide-react";
 
 const ITEMS = [
   { href: "/", label: "Home", icon: Home },
@@ -15,6 +15,7 @@ const ITEMS = [
   { href: "/docs", label: "Quotes & contracts", icon: FileText },
   { href: "/money", label: "Money & KPIs", icon: Wallet },
   { href: "/team", label: "Team", icon: Users, lead: true },
+  { href: "/connections", label: "Connections", icon: Plug, owner: true },
   { href: "/settings", label: "App & notifications", icon: BellRing },
 ];
 const MOBILE = ["/", "/prospects", "/tasks", "/calendar", "/money"];
@@ -44,7 +45,7 @@ export function NavToggle() {
 export function Nav({ name, role, signOutAction }: { name: string; role: string; signOutAction: () => Promise<void> }) {
   const path = usePathname();
   const active = (h: string) => (h === "/" ? path === "/" : path.startsWith(h));
-  const items = ITEMS.filter((i) => !i.lead || role !== "member");
+  const items = ITEMS.filter((i) => (!i.lead || role !== "member") && (!i.owner || role === "owner"));
   return (
     <>
       <aside className="hq-side no-print fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-line bg-ink p-4 md:flex">
@@ -82,7 +83,7 @@ export function Nav({ name, role, signOutAction }: { name: string; role: string;
 }
 
 export function MobileMore({ role }: { role: string }) {
-  const items = ITEMS.filter((i) => !MOBILE.includes(i.href) && (!i.lead || role !== "member"));
+  const items = ITEMS.filter((i) => !MOBILE.includes(i.href) && (!i.lead || role !== "member") && (!i.owner || role === "owner"));
   return (
     <>
     <div className="no-print -mx-4 mb-5 flex items-center justify-between border-b border-line px-4 pb-3 pt-[env(safe-area-inset-top)] md:hidden">

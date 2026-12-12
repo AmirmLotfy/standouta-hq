@@ -1,6 +1,6 @@
 "use client";
 import { useState, useTransition } from "react";
-import { Sparkles, RefreshCw, Send } from "lucide-react";
+import { PenLine, RefreshCw, Send } from "lucide-react";
 import { draftEmail, sendFirstEmail } from "@/app/actions";
 import { isArabic } from "@/lib/format";
 
@@ -55,7 +55,7 @@ export function Composer({ id, defaultTo, blocked, followUpDays, saved = [] }: {
       </div>
       {!body ? (
         <div className="space-y-2">
-          <button onClick={gen} disabled={p} className="btn-primary w-full py-3"><Sparkles size={16} /> {p ? "Writing..." : "Write the email from my research"}</button>
+          <button onClick={gen} disabled={p} className="btn-primary w-full py-3"><PenLine size={16} /> {p ? "Writing..." : "Write the email from my research"}</button>
           <button onClick={() => { setSubject(" "); setBody(" "); }} className="w-full text-center text-xs text-zinc-500 hover:text-zinc-300">or write it myself</button>
         </div>
       ) : (

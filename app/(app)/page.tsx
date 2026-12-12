@@ -1,6 +1,6 @@
 import { AppNudge } from "@/components/pwa";
 import Link from "next/link";
-import { Flame, Trophy, Mail, Sparkles, CalendarClock, ArrowRight, Star } from "lucide-react";
+import { Flame, Trophy, Mail, Repeat2, CalendarClock, ArrowRight, Star } from "lucide-react";
 import { getMe } from "@/lib/me";
 import { q, one } from "@/lib/db";
 import { leaderboard, settings, streaks, taskScope, emailScope, MONTH_START, heroCount } from "@/lib/data";
@@ -138,7 +138,7 @@ export default async function Home() {
             </Link>
           ))}
         </Section>
-        <Section title="Follow-ups queued" action={<Sparkles size={15} className="text-zinc-500" />}>
+        <Section title="Follow-ups queued" action={<Repeat2 size={15} className="text-zinc-500" />}>
           {upcoming.length === 0 ? <Empty>No follow-ups waiting.</Empty> : upcoming.map((u) => (
             <Link key={u.id} href={`/prospects/${u.pid}`} className="flex justify-between rounded-lg px-2 py-2 text-sm hover:bg-white/[.03]">
               <span className="truncate">{u.company} <span className="text-zinc-500">#{u.step}</span></span><span className="shrink-0 text-[11px] text-zinc-500">{dayTime(u.scheduled_at)}</span>

@@ -7,19 +7,20 @@ import { simpleParser } from "mailparser";
  * So one app password sends for all three (as their own From address) and one IMAP login reads replies.
  * Amir's amir@standouta.com is an alias in the hello@frameless.com.eg mailbox (optional second login).
  */
-type Box = { user: string; pass: string };
-const team: Box = { user: process.env.ZOHO_MAILBOX_USER ?? "", pass: process.env.ZOHO_MAILBOX_APP_PASSWORD ?? "" };
-const owner: Box | null = process.env.ZOHO_OWNER_MAILBOX_USER
-  ? { user: process.env.ZOHO_OWNER_MAILBOX_USER, pass: process.env.ZOHO_OWNER_MAILBOX_APP_PASSWORD ?? "" }
-  : null;
+import { getConfig, type Mailbox } from "@/lib/secrets";
 
-export const mailReady = () => Boolean(team.user && team.pass);
-const boxFor = (from: string) => (owner && /^amir@/i.test(from) ? owner : team);
+/** True once the team mailbox has its app password (saved on the Connections page or in the server environment). */
+export const mailReady = async () => !!(await getConfig()).team;
+async function boxFor(from: string): Promise<Mailbox | null> {
+  const c = await getConfig();
+  return c.owner && /^amir@/i.test(from) ? c.owner : c.team;
+}
+const transport = (b: Mailbox) => nodemailer.createTransport({ host: b.smtp, port: 465, secure: true, auth: { user: b.user, pass: b.pass } });
 
 export async function sendMail(opts: { from: string; fromName: string; to: string; cc?: string | null; subject: string; text: string; inReplyTo?: string | null; rtl?: boolean }) {
-  const box = boxFor(opts.from);
-  if (!box.user || !box.pass) throw new Error("Email isn't connected yet. Add the Zoho app password in settings.");
-  const t = nodemailer.createTransport({ host: process.env.ZOHO_SMTP_HOST ?? "smtppro.zoho.com", port: 465, secure: true, auth: { user: box.user, pass: box.pass } });
+  const box = await boxFor(opts.from);
+  if (!box) throw new Error("Email isn't connected yet. Amir needs to add the Zoho app password on the Connections page.");
+  const t = transport(box);
   const html = `<div dir="${opts.rtl ? "rtl" : "ltr"}" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;white-space:pre-wrap">${escapeHtml(opts.text)}</div>`;
   const info = await t.sendMail({
     from: { name: opts.fromName, address: opts.from },
@@ -37,9 +38,10 @@ export async function sendMail(opts: { from: string; fromName: string; to: strin
 /** System mail (invites, password links). Sent from SYSTEM_FROM, default hello@standouta.com. */
 export async function sendSystemMail(opts: { to: string; subject: string; text: string }) {
   const from = process.env.SYSTEM_FROM ?? "hello@standouta.com";
-  const box = owner ?? team;
-  if (!box.user || !box.pass) throw new Error("Email isn't connected yet, so the invite couldn't be sent.");
-  const t = nodemailer.createTransport({ host: process.env.ZOHO_SMTP_HOST ?? "smtppro.zoho.com", port: 465, secure: true, auth: { user: box.user, pass: box.pass } });
+  const c = await getConfig();
+  const box = c.owner ?? c.team;
+  if (!box) throw new Error("Email isn't connected yet, so the invite couldn't be sent. Add a Zoho mailbox on the Connections page first.");
+  const t = transport(box);
   await t.sendMail({ from: { name: "Standouta HQ", address: from }, to: opts.to, subject: opts.subject, text: opts.text });
 }
 
@@ -48,8 +50,9 @@ export type Incoming = { messageId: string; inReplyTo?: string; from: string; to
 /** Read recent inbox mail (last N days). Matching to prospects happens in the scheduler. */
 export async function fetchRecent(days = 3): Promise<Incoming[]> {
   const out: Incoming[] = [];
-  for (const box of [team, owner].filter((b): b is Box => !!b && !!b.user && !!b.pass)) {
-    const client = new ImapFlow({ host: process.env.ZOHO_IMAP_HOST ?? "imappro.zoho.com", port: 993, secure: true, auth: { user: box.user, pass: box.pass }, logger: false });
+  const c = await getConfig();
+  for (const box of [c.team, c.owner].filter((b): b is Mailbox => !!b)) {
+    const client = new ImapFlow({ host: box.imap, port: 993, secure: true, auth: { user: box.user, pass: box.pass }, logger: false });
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     try {
@@ -72,6 +75,17 @@ export async function fetchRecent(days = 3): Promise<Incoming[]> {
       await client.logout();
     }
   }
+  return out;
+}
+
+/** Checks that a mailbox can log in to Zoho for sending and for reading replies. Returns a plain-language result. */
+export async function testMailbox(b: Mailbox): Promise<string[]> {
+  const out: string[] = [];
+  try { await transport(b).verify(); out.push("Sending works."); }
+  catch (e) { out.push(/535|auth/i.test(String(e)) ? "Sending: Zoho refused the login. Check the address and app password." : `Sending failed: ${String(e).slice(0, 120)}`); }
+  const client = new ImapFlow({ host: b.imap, port: 993, secure: true, auth: { user: b.user, pass: b.pass }, logger: false });
+  try { await client.connect(); await client.logout(); out.push("Reading replies works."); }
+  catch (e) { out.push(/auth|login|imap.*disabled|not enabled/i.test(String(e)) ? "Reading replies: Zoho refused. Turn on IMAP access for this mailbox, then try again." : `Reading replies failed: ${String(e).slice(0, 120)}`); }
   return out;
 }
 

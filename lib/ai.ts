@@ -2,7 +2,19 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 
-const client = new Anthropic();
+import { getConfig } from "@/lib/secrets";
+
+async function claude() {
+  const key = (await getConfig()).anthropicKey;
+  if (!key) throw new Error("api_key missing: The email writer isn't connected yet.");
+  return new Anthropic({ apiKey: key });
+}
+
+/** Quick check used by the Connections page. */
+export async function testClaude(key: string) {
+  const r = await new Anthropic({ apiKey: key }).messages.create({ model: OUTREACH_MODEL, max_tokens: 16, messages: [{ role: "user", content: "Reply with OK." }] });
+  return r.content.some((b) => b.type === "text");
+}
 export const OUTREACH_MODEL = "claude-sonnet-5-5";
 const FALLBACK_MODEL = "claude-sonnet-5";
 
@@ -63,6 +75,7 @@ function render(b: EmailBrief) {
 }
 
 export async function generateEmail(brief: EmailBrief): Promise<GeneratedEmail> {
+  const client = await claude();
   for (const model of [OUTREACH_MODEL, FALLBACK_MODEL]) {
     const res = await client.messages.parse({
       model,

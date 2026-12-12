@@ -4,7 +4,8 @@ import { ExternalLink, Globe, Briefcase as Linkedin, Phone, Mail, ArrowLeft, Mes
 import { getMe, isLead } from "@/lib/me";
 import { q, one } from "@/lib/db";
 import { members, settings, emailScope, taskScope } from "@/lib/data";
-import { addContact, logCall, addTask, addEvent, updateDeal, addNote } from "@/app/actions";
+import { addContact, logCall, addTask, addEvent, updateDeal, type Note } from "@/app/actions";
+import { Notes } from "@/components/notes";
 import { Section, Avatar, Empty } from "@/components/ui";
 import { StagePicker, HeroToggle, OwnerSelect, ClaimButton, DoNotContact } from "@/components/prospect-actions";
 import { ResearchForm } from "@/components/research-form";
@@ -24,13 +25,15 @@ export default async function ProspectPage({ params, searchParams }: { params: P
   const sp = await searchParams;
   const p = await one(`select p.*, m.full_name owner_name, m.color owner_color from prospects p left join members m on m.user_id = p.owner_id where p.id = $1`, [id]);
   if (!p) notFound();
-  const [r, contacts, emails, acts, tasks, team, cfg] = await Promise.all([
+  const [r, contacts, emails, acts, tasks, team, cfg, notes] = await Promise.all([
     one("select * from research where prospect_id = $1", [id]),
     q("select * from contacts where prospect_id = $1 order by is_primary desc, created_at", [id]),
     q(`select e.*, m.full_name sender_name from emails e left join members m on m.user_id = e.sender_id where e.prospect_id = $1 and ${emailScope(me)} order by coalesce(e.sent_at, e.scheduled_at, e.created_at)`, [id]),
     q("select a.*, m.full_name, m.color from activities a left join members m on m.user_id = a.actor_id where a.prospect_id = $1 order by a.created_at desc limit 40", [id]),
     q(`select * from tasks t where t.prospect_id = $1 and ${taskScope(me)} order by t.status = 'done', t.due_at nulls last`, [id]),
     members(), settings(),
+    q<Note>(`select n.id, n.body, n.pinned, n.author_id, m.full_name author_name, m.color author_color, n.created_at, n.updated_at
+             from notes n left join members m on m.user_id = n.author_id where n.prospect_id = $1 order by n.pinned desc, n.created_at desc`, [id]),
   ]);
   const canEdit = isLead(me.role) || !p.owner_id || p.owner_id === me.user_id;
   const defaultTo = contacts.find((c) => c.email)?.email ?? p.emails?.[0] ?? "";
@@ -71,6 +74,9 @@ export default async function ProspectPage({ params, searchParams }: { params: P
 
       <div className="grid gap-4 lg:grid-cols-5">
         <div className="space-y-4 lg:col-span-3">
+          <Section title={`Notes${notes.length ? ` · ${notes.length}` : ""}`}>
+            <Notes prospectId={id} initial={JSON.parse(JSON.stringify(notes))} meId={me.user_id} isLead={isLead(me.role)} />
+          </Section>
           <Section title="1 · Research">
             {p.main_pain && <p className="mb-3 rounded-xl bg-raised p-3 text-sm text-zinc-300"><span className="text-zinc-500">Earlier research: </span>{p.main_pain}</p>}
             {canEdit ? <ResearchForm id={id} initial={{ checks: r?.checks ?? {}, notes: r?.notes ?? null, opportunities: r?.opportunities?.length ? r.opportunities : [], language: r?.language ?? (p.country === "EG" ? "en" : "en") }} /> : <p className="muted">{r?.notes ?? "No research yet."}</p>}
@@ -151,9 +157,8 @@ export default async function ProspectPage({ params, searchParams }: { params: P
           </Section>
 
           <Section title="Activity">
-            <form action={addNote.bind(null, id)} className="mb-3 flex gap-2"><input name="note" placeholder="Add a note" className="input" required /><button className="btn-soft">Save</button></form>
             <ul className="space-y-2">
-              {acts.map((a) => (
+              {acts.filter((a) => a.kind !== "note").map((a) => (
                 <li key={a.id} className="flex gap-2 text-sm">
                   <Avatar name={a.full_name ?? "System"} color={a.color} size={22} />
                   <div className="min-w-0"><span className="text-zinc-300">{KIND[a.kind] ?? a.kind}</span>{a.points > 0 && <span className="ml-1 text-[11px] text-brand">+{a.points}</span>}

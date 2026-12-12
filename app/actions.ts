@@ -7,6 +7,7 @@ import { auth } from "@/lib/auth";
 import { generateEmail, type EmailBrief } from "@/lib/ai";
 import { sendMail } from "@/lib/mail";
 import { notify, type NotifyKind } from "@/lib/push";
+import { getConfig } from "@/lib/secrets";
 import { CHECKS, STAGES, type Stage } from "@/lib/types";
 
 const s = (f: FormData, k: string) => { const v = f.get(k); return typeof v === "string" && v.trim() ? v.trim() : null; };
@@ -165,7 +166,7 @@ async function briefFor(me: Me, prospectId: string, kind: EmailBrief["kind"], ex
 type Result<T = undefined> = { ok: true; data: T } | { ok: false; error: string };
 const fail = (e: unknown): { ok: false; error: string } => {
   const m = e instanceof Error ? e.message : String(e);
-  if (/api[_ -]?key|authentication|401|x-api-key/i.test(m)) return { ok: false, error: "The email writer isn't connected yet. Amir needs to add the Claude API key." };
+  if (/api[_ -]?key|authentication|401|x-api-key/i.test(m)) return { ok: false, error: "The email writer isn't connected yet. Amir needs to add the Claude API key on the Connections page." };
   if (/EAUTH|Invalid login|535/i.test(m)) return { ok: false, error: "Zoho refused the mailbox login. The app password needs checking." };
   return { ok: false, error: m.length < 200 ? m : "Something went wrong. Try again in a minute." };
 };
@@ -174,7 +175,7 @@ export async function draftEmail(prospectId: string, extra?: string): Promise<Re
   try {
     const me = await getMe();
     await mustEdit(me, prospectId);
-    if (!process.env.ANTHROPIC_API_KEY) return { ok: false, error: "The email writer isn't connected yet. Amir needs to add the Claude API key." };
+    if (!(await getConfig()).anthropicKey) return { ok: false, error: "The email writer isn't connected yet. Amir needs to add the Claude API key on the Connections page." };
     const { brief } = await briefFor(me, prospectId, "first", extra);
     return { ok: true, data: await generateEmail(brief) };
   } catch (e) { return fail(e); }
@@ -212,7 +213,7 @@ async function sendFirstEmailInner(prospectId: string, payload: { to: string; cc
     const days = cfg?.value?.length ? cfg.value : [3, 7, 14];
     let prev = { subject: payload.subject, body: payload.body };
     for (const [i, d] of days.entries()) {
-      if (!process.env.ANTHROPIC_API_KEY) break;
+      if (!(await getConfig()).anthropicKey) break;
       const fu = await generateEmail({ ...brief, kind: "follow_up", step: i + 1, previousEmail: prev });
       const subject = /^re:/i.test(payload.subject) ? payload.subject : `Re: ${payload.subject}`;
       await q(`insert into emails (prospect_id, sender_id, from_addr, to_addr, subject, body, status, scheduled_at, in_reply_to, step, ai_model)
@@ -247,10 +248,53 @@ export async function logCall(prospectId: string, f: FormData) {
   back(prospectId);
 }
 
-export async function addNote(prospectId: string, f: FormData) {
-  const me = await getMe();
-  await log(prospectId, me.user_id, "note", 0, { note: s(f, "note") });
-  back(prospectId);
+// ---------- Notes ----------
+export type Note = { id: string; body: string; pinned: boolean; author_id: string | null; author_name: string | null; author_color: string | null; created_at: string; updated_at: string };
+const NOTE_SQL = `select n.id, n.body, n.pinned, n.author_id, m.full_name author_name, m.color author_color, n.created_at, n.updated_at
+  from notes n left join members m on m.user_id = n.author_id`;
+export async function listNotes(prospectId: string): Promise<Note[]> {
+  await getMe();
+  return q<Note>(`${NOTE_SQL} where n.prospect_id = $1 order by n.pinned desc, n.created_at desc`, [prospectId]);
+}
+export async function addNote(prospectId: string, body: string): Promise<Result<Note>> {
+  try {
+    const me = await getMe();
+    const text = body.trim();
+    if (!text) return { ok: false, error: "Write something first." };
+    const r = await one<{ id: string }>("insert into notes (prospect_id, author_id, body) values ($1,$2,$3) returning id", [prospectId, me.user_id, text.slice(0, 5000)]);
+    await q("update prospects set updated_at = now() where id = $1", [prospectId]);
+    const n = await one<Note>(`${NOTE_SQL} where n.id = $1`, [r!.id]);
+    back(prospectId);
+    return { ok: true, data: n! };
+  } catch (e) { return fail(e); }
+}
+async function mustOwnNote(me: Me, id: string) {
+  const n = await one<{ author_id: string; prospect_id: string }>("select author_id, prospect_id from notes where id = $1", [id]);
+  if (!n) throw new Error("That note is gone.");
+  if (n.author_id !== me.user_id && !isLead(me.role)) throw new Error("Only the writer, Nouran or Amir can change this note.");
+  return n;
+}
+export async function updateNote(id: string, body: string): Promise<Result> {
+  try {
+    const me = await getMe(); const n = await mustOwnNote(me, id);
+    await q("update notes set body = $2, updated_at = now() where id = $1", [id, body.trim().slice(0, 5000)]);
+    back(n.prospect_id); return { ok: true, data: undefined };
+  } catch (e) { return fail(e); }
+}
+export async function deleteNote(id: string): Promise<Result> {
+  try {
+    const me = await getMe(); const n = await mustOwnNote(me, id);
+    await q("delete from notes where id = $1", [id]);
+    back(n.prospect_id); return { ok: true, data: undefined };
+  } catch (e) { return fail(e); }
+}
+export async function pinNote(id: string, pinned: boolean): Promise<Result> {
+  try {
+    await getMe();
+    const n = await one<{ prospect_id: string }>("update notes set pinned = $2 where id = $1 returning prospect_id", [id, pinned]);
+    if (n) back(n.prospect_id);
+    return { ok: true, data: undefined };
+  } catch (e) { return fail(e); }
 }
 
 // ---------- Tasks & calendar ----------
@@ -498,4 +542,134 @@ export async function saveNotifyPrefs(prefs: Partial<Record<NotifyKind, boolean>
   const clean = Object.fromEntries(keys.map((k) => [k, prefs[k] !== false]));
   await q("update members set notify = $2 where user_id = $1", [me.user_id, clean]);
   revalidatePath("/settings");
+}
+
+// ---------- Connections (owner only) ----------
+const DC: Record<string, { smtp: string; imap: string }> = {
+  com: { smtp: "smtppro.zoho.com", imap: "imappro.zoho.com" }, eu: { smtp: "smtppro.zoho.eu", imap: "imappro.zoho.eu" },
+  in: { smtp: "smtppro.zoho.in", imap: "imappro.zoho.in" }, "com.au": { smtp: "smtppro.zoho.com.au", imap: "imappro.zoho.com.au" },
+  jp: { smtp: "smtppro.zoho.jp", imap: "imappro.zoho.jp" }, sa: { smtp: "smtppro.zoho.sa", imap: "imappro.zoho.sa" },
+  ca: { smtp: "smtppro.zohocloud.ca", imap: "imappro.zohocloud.ca" },
+};
+async function mustOwner() {
+  const me = await getMe();
+  if (me.role !== "owner") throw new Error("Only Amir can change connections.");
+  return me;
+}
+export async function saveConnections(f: FormData): Promise<Result<string>> {
+  try {
+    const me = await mustOwner();
+    const { saveSecret } = await import("@/lib/secrets");
+    const cur = (await one<{ value: Record<string, string> }>("select value from settings where key = 'connections'"))?.value ?? {};
+    const next = { ...cur };
+    for (const who of ["team", "owner"] as const) {
+      const user = s(f, `${who}_user`)?.toLowerCase();
+      if (user !== undefined && user !== null) {
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(user)) return { ok: false, error: `That mailbox address doesn't look right: ${user}` };
+        next[`${who}_user`] = user;
+      }
+      const dc = DC[s(f, `${who}_dc`) ?? ""];
+      if (dc) { next[`${who}_dc`] = s(f, `${who}_dc`)!; next[`${who}_smtp`] = dc.smtp; next[`${who}_imap`] = dc.imap; }
+    }
+    await q("insert into settings (key, value) values ('connections', $1) on conflict (key) do update set value = excluded.value", [next]);
+    const saved: string[] = [];
+    const key = s(f, "anthropic_key");
+    if (key) {
+      if (!/^sk-ant-/.test(key)) return { ok: false, error: "That doesn't look like a Claude API key. It starts with sk-ant-." };
+      await saveSecret("ANTHROPIC_API_KEY", key, me.user_id); saved.push("Claude key");
+    }
+    const tp = s(f, "team_pass"); if (tp) { await saveSecret("ZOHO_TEAM_APP_PASSWORD", tp.replace(/\s+/g, ""), me.user_id); saved.push("team mailbox password"); }
+    const op = s(f, "owner_pass"); if (op) { await saveSecret("ZOHO_OWNER_APP_PASSWORD", op.replace(/\s+/g, ""), me.user_id); saved.push("your mailbox password"); }
+    revalidatePath("/connections");
+    return { ok: true, data: saved.length ? `Saved the ${saved.join(", ")}.` : "Saved." };
+  } catch (e) { return fail(e); }
+}
+export async function removeConnection(name: "ANTHROPIC_API_KEY" | "ZOHO_TEAM_APP_PASSWORD" | "ZOHO_OWNER_APP_PASSWORD") {
+  await mustOwner();
+  const { clearSecret } = await import("@/lib/secrets");
+  await clearSecret(name);
+  revalidatePath("/connections");
+}
+export async function testConnection(which: "claude" | "team" | "owner"): Promise<Result<string>> {
+  try {
+    await mustOwner();
+    const c = await getConfig();
+    if (which === "claude") {
+      if (!c.anthropicKey) return { ok: false, error: "No Claude key saved yet." };
+      const { testClaude } = await import("@/lib/ai");
+      try { await testClaude(c.anthropicKey); return { ok: true, data: "Claude answered. The email writer is ready." }; }
+      catch (e) {
+        const m = String(e);
+        if (/401|authentication|invalid x-api-key/i.test(m)) return { ok: false, error: "Claude refused the key. Check that you copied all of it." };
+        if (/credit|billing|balance/i.test(m)) return { ok: false, error: "The key works, but the Claude account has no credit. Add credit under Billing in the Claude Console." };
+        return { ok: false, error: `Claude didn't answer: ${m.slice(0, 140)}` };
+      }
+    }
+    const box = which === "team" ? c.team : c.owner;
+    if (!box) return { ok: false, error: "Add the mailbox address and its app password first." };
+    const { testMailbox } = await import("@/lib/mail");
+    const r = await testMailbox(box);
+    const ok = r.every((x) => x.endsWith("works."));
+    return ok ? { ok: true, data: r.join(" ") } : { ok: false, error: r.join(" ") };
+  } catch (e) { return fail(e); }
+}
+
+// ---------- Prospects workspace: bulk changes and saved views ----------
+export async function bulkProspects(ids: string[], change: { stage?: Stage; owner?: string | null; claim?: boolean; tag?: string }): Promise<Result<number>> {
+  try {
+    const me = await getMe();
+    if (!ids.length) return { ok: true, data: 0 };
+    if (ids.length > 500) return { ok: false, error: "Pick 500 or fewer at a time." };
+    let n = 0;
+    if (change.owner !== undefined) {
+      if (!isLead(me.role)) return { ok: false, error: "Only Amir or Nouran can hand prospects to someone." };
+      const r = await q("update prospects set owner_id = $2 where id = any($1::uuid[]) returning id", [ids, change.owner || null]);
+      n = r.length;
+      if (change.owner && change.owner !== me.user_id && n)
+        await notify([change.owner], "tasks", { title: `${n} prospect${n > 1 ? "s" : ""} for you`, body: `${me.full_name.split(" ")[0]} gave you ${n} compan${n > 1 ? "ies" : "y"}.`, url: "/prospects?scope=mine" });
+    }
+    if (change.claim) {
+      const r = await q("update prospects set owner_id = $2 where id = any($1::uuid[]) and owner_id is null returning id", [ids, me.user_id]);
+      n = r.length;
+    }
+    if (change.stage) {
+      if (!STAGE_KEYS.includes(change.stage)) return { ok: false, error: "Unknown stage" };
+      for (const id of ids) { if (await canEditProspect(me, id)) { await setStageInner(id, change.stage); n++; } }
+    }
+    if (change.tag) {
+      const t = change.tag.trim().toLowerCase().slice(0, 30);
+      const r = await q("update prospects set tags = array(select distinct unnest(tags || array[$2::text])) where id = any($1::uuid[]) returning id", [ids, t]);
+      n = r.length;
+    }
+    back();
+    return { ok: true, data: n };
+  } catch (e) { return fail(e); }
+}
+export async function setNextAction(id: string, at: string | null): Promise<Result> {
+  try {
+    const me = await getMe(); await mustEdit(me, id);
+    await q("update prospects set next_action_at = $2 where id = $1", [id, at ? new Date(at) : null]);
+    back(id); return { ok: true, data: undefined };
+  } catch (e) { return fail(e); }
+}
+export async function setTags(id: string, tags: string[]): Promise<Result> {
+  try {
+    const me = await getMe(); await mustEdit(me, id);
+    const clean = [...new Set(tags.map((t) => t.trim().toLowerCase().slice(0, 30)).filter(Boolean))].slice(0, 12);
+    await q("update prospects set tags = $2 where id = $1", [id, clean]);
+    back(id); return { ok: true, data: undefined };
+  } catch (e) { return fail(e); }
+}
+export async function saveView(name: string, query: string, shared: boolean): Promise<Result<{ id: string; name: string; query: string; shared: boolean; mine: boolean }>> {
+  try {
+    const me = await getMe();
+    const n = name.trim().slice(0, 40);
+    if (!n) return { ok: false, error: "Give the view a name." };
+    const r = await one<{ id: string }>("insert into saved_views (user_id, name, query, shared) values ($1,$2,$3,$4) returning id", [me.user_id, n, query.slice(0, 2000), shared && isLead(me.role)]);
+    return { ok: true, data: { id: r!.id, name: n, query, shared: shared && isLead(me.role), mine: true } };
+  } catch (e) { return fail(e); }
+}
+export async function deleteView(id: string) {
+  const me = await getMe();
+  await q("delete from saved_views where id = $1 and (user_id = $2 or $3)", [id, me.user_id, me.role === "owner"]);
 }

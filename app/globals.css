@@ -60,6 +60,16 @@ body { -webkit-font-smoothing: antialiased; font-family: var(--font-sans); }
 @utility dot { @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-current; }
 @utility glow { background: none; }
 
+/* Dropdowns: our own chevron with room on the right, instead of the browser arrow at the edge. */
+select.input, select {
+  appearance: none; -webkit-appearance: none;
+  padding-right: 2.75rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a2a59c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 1rem center; background-size: 16px;
+}
+[dir="rtl"] select { padding-right: .75rem; padding-left: 2.75rem; background-position: left 1rem center; }
+select option { background: #1c1d1b; color: #e8e9e3; }
+
 /* Side panel shown or hidden (desktop). */
 @media (min-width: 768px) {
   [data-nav="hidden"] .hq-side { display: none; }

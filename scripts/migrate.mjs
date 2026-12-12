@@ -38,6 +38,12 @@ if (!done.has("airtable-import") && fs.existsSync("data/airtable_prospects.json"
   execFileSync(process.execPath, ["scripts/import-airtable.mjs", "data/airtable_prospects.json"], { stdio: "inherit", env: { ...process.env, DATABASE_URL: url } });
   await pool.query("insert into hq._migrations (name) values ('airtable-import') on conflict do nothing");
 }
+// Let the app's own role use every HQ table, including ones added by new migrations.
+if ((await pool.query("select 1 from pg_roles where rolname = 'hq_app'")).rowCount) {
+  await pool.query(`grant usage on schema hq to hq_app;
+    grant select, insert, update, delete on all tables in schema hq to hq_app;
+    grant usage, select on all sequences in schema hq to hq_app`);
+}
 const n = (await pool.query("select count(*)::int n from hq.prospects")).rows[0].n;
 console.log(`migrate: ${n} prospects in HQ`);
 await pool.end();
