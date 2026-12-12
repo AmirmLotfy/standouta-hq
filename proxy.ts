@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
 
-const PUBLIC = ["/login", "/set-password", "/setup", "/api/auth", "/api/cron", "/manifest.webmanifest", "/sw.js", "/offline.html", "/icon", "/apple-touch-icon.png", "/badge-96.png", "/brand/"];
+const PUBLIC = ["/login", "/set-password", "/setup", "/api/auth", "/api/cron", "/api/health", "/manifest.webmanifest", "/sw.js", "/offline.html", "/icon", "/apple-touch-icon.png", "/badge-96.png", "/brand/"];
 
 // Fast cookie check only; every page and action verifies the session again on the server.
 export function proxy(req: NextRequest) {
