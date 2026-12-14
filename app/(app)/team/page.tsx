@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getMe, isLead } from "@/lib/me";
-import { q } from "@/lib/db";
+import { q, one } from "@/lib/db";
 import { settings } from "@/lib/data";
 import { inviteMember, updateMember, saveSettings } from "@/app/actions";
 import { PageHead, Section, Avatar } from "@/components/ui";
 import { SyncNow } from "@/components/sync-now";
+import { WriterRules } from "@/components/outreach-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,7 @@ export default async function Team() {
   if (!isLead(me.role)) redirect("/");
   const [team, cfg] = await Promise.all([q("select user_id, full_name, email, role, title, send_as, signature, color, monthly_contact_target, is_active, onboarded_at, phone, left(md5(avatar), 8) avatar_v from members order by is_active desc, case role when 'owner' then 0 when 'manager' then 1 else 2 end, full_name"), settings()]);
   const owner = me.role === "owner";
+  const rulesText = (await one<{ value: unknown }>("select value from settings where key = 'writer_rules'"))?.value;
   const POINTS = ["researched", "email_sent", "follow_up_sent", "call", "reply", "meeting", "proposal", "won", "hero_picked"];
   return (
     <div className="space-y-5">
@@ -56,6 +58,10 @@ export default async function Team() {
           </form>
         </Section>
       )}
+      <Section title="Rules for every email">
+        <p className="muted mb-3">Claude follows these whenever anyone on the team writes to a prospect, in Arabic or English.</p>
+        <WriterRules initial={typeof rulesText === "string" ? rulesText : ""} />
+      </Section>
       {owner && (
         <Section title="Targets and points">
           <form action={saveSettings} className="grid gap-3 md:grid-cols-3">

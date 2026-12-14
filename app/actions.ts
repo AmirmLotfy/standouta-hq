@@ -4,7 +4,9 @@ import { redirect } from "next/navigation";
 import { getMe, isLead, type Me } from "@/lib/me";
 import { q, one, pool } from "@/lib/db";
 import { auth } from "@/lib/auth";
-import { generateEmail, type EmailBrief } from "@/lib/ai";
+import { generateEmail } from "@/lib/ai";
+import { briefFor, prefsOf, prefsFor, rewriteFollowUp, type Lang, type Tone, type OutreachPrefs } from "@/lib/outreach";
+import { langOf } from "@/lib/format";
 import { sendMail } from "@/lib/mail";
 import { notify, type NotifyKind } from "@/lib/push";
 import { getConfig } from "@/lib/secrets";
@@ -133,41 +135,38 @@ export async function addContact(prospectId: string, f: FormData) {
   back(prospectId);
 }
 
-export async function saveResearch(prospectId: string, f: FormData) {
-  const me = await getMe();
-  await mustEdit(me, prospectId);
-  const checks = Object.fromEntries(CHECKS.map((c) => [c.key, f.get(`check_${c.key}`) === "on"]));
-  await q(`insert into research (prospect_id, checks, notes, opportunities, language, updated_by, updated_at) values ($1,$2,$3,$4,$5,$6,now())
-           on conflict (prospect_id) do update set checks = excluded.checks, notes = excluded.notes, opportunities = excluded.opportunities,
-           language = excluded.language, updated_by = excluded.updated_by, updated_at = now()`,
-    [prospectId, checks, s(f, "notes"), f.getAll("offer").map(String), s(f, "language") ?? "en", me.user_id]);
+export type ResearchInput = { checks: Record<string, boolean>; notes: string; offers: string[] };
+/** Saves what the researcher found. The language is the one picked in the Write step, kept with the research so the page opens on it next time. */
+async function writeResearch(me: Me, prospectId: string, r: ResearchInput | null, language: Lang | null) {
+  const checks = r ? Object.fromEntries(CHECKS.map((c) => [c.key, r.checks?.[c.key] === true])) : null;
+  const offers = r ? (r.offers ?? []).map(String).slice(0, 20) : null;
+  const notes = r ? (r.notes ?? "").trim().slice(0, 5000) || null : null;
+  await q(`insert into research (prospect_id, checks, notes, opportunities, language, updated_by, updated_at)
+           values ($1, coalesce($2, '{}'::jsonb), $3, coalesce($4, '{}'::text[]), coalesce($5, (select coalesce(prefs->>'email_language', 'ar') from members where user_id = $6)), $6, now())
+           on conflict (prospect_id) do update set
+             checks = coalesce($2, research.checks), notes = case when $7 then $3 else research.notes end,
+             opportunities = coalesce($4, research.opportunities), language = coalesce($5, research.language),
+             updated_by = excluded.updated_by, updated_at = now()`,
+    [prospectId, checks, notes, offers, language, me.user_id, !!r]);
+  if (!r) return;
   const p = await one<{ stage: Stage }>("update prospects set owner_id = coalesce(owner_id, $2) where id = $1 returning stage", [prospectId, me.user_id]);
   if (p?.stage === "new") {
     await q("update prospects set stage = 'researched' where id = $1", [prospectId]);
     await log(prospectId, me.user_id, "researched", await points("researched"));
   }
-  back(prospectId);
+}
+export async function saveResearch(prospectId: string, r: ResearchInput, language?: Lang): Promise<Result> {
+  try {
+    const me = await getMe();
+    await mustEdit(me, prospectId);
+    await writeResearch(me, prospectId, r, language === "ar" || language === "en" ? language : null);
+    back(prospectId);
+    return { ok: true, data: undefined };
+  } catch (e) { return fail(e); }
 }
 
 // ---------- Email ----------
-async function briefFor(me: Me, prospectId: string, kind: EmailBrief["kind"], extra?: string | null) {
-  const p = await one("select * from prospects where id = $1", [prospectId]);
-  if (!p) throw new Error("Prospect not found");
-  const r = await one("select * from research where prospect_id = $1", [prospectId]);
-  const c = await one("select * from contacts where prospect_id = $1 order by is_primary desc, created_at limit 1", [prospectId]);
-  const checks = (r?.checks ?? {}) as Record<string, boolean>;
-  const brief: EmailBrief = {
-    kind, extra: extra ?? null,
-    language: (r?.language ?? "en") as "en" | "ar",
-    company: p.company, website: p.website, industry: p.industry, city: p.city,
-    contactName: c?.name, contactTitle: c?.title,
-    findings: [...CHECKS.filter((x) => checks[x.key]).map((x) => x.label), ...(p.main_pain && !r ? [p.main_pain] : [])],
-    notes: r?.notes ?? null,
-    offers: r?.opportunities?.length ? r.opportunities : p.suggested_services,
-    senderName: me.full_name.split(" ")[0], senderTitle: me.title,
-  };
-  return { brief, p };
-}
+const senderOf = async (me: Me) => ({ user_id: me.user_id, full_name: me.full_name, title: me.title, prefs: await prefsFor(me.user_id) });
 
 type Result<T = undefined> = { ok: true; data: T } | { ok: false; error: string };
 const fail = (e: unknown): { ok: false; error: string } => {
@@ -177,30 +176,42 @@ const fail = (e: unknown): { ok: false; error: string } => {
   return { ok: false, error: m.length < 200 ? m : "Something went wrong. Try again in a minute." };
 };
 
-export async function draftEmail(prospectId: string, extra?: string): Promise<Result<{ subject: string; body: string; model: string }>> {
+export type DraftInput = { language: Lang; tone?: Tone; extra?: string; research?: ResearchInput };
+/** Writes the first email in the language picked on the page. Unsaved research on the page is saved first, so the email uses what's on screen. */
+export async function draftEmail(prospectId: string, o: DraftInput): Promise<Result<{ subject: string; body: string; model: string; language: Lang }>> {
   try {
     const me = await getMe();
     await mustEdit(me, prospectId);
     if (!(await getConfig()).anthropicKey) return { ok: false, error: "The email writer isn't connected yet. Amir needs to add the Claude API key on the Connections page." };
-    const { brief } = await briefFor(me, prospectId, "first", extra);
-    return { ok: true, data: await generateEmail(brief) };
+    const language: Lang = o.language === "en" ? "en" : "ar";
+    const tone: Tone | undefined = o.tone && ["warm", "direct", "bold"].includes(o.tone) ? o.tone : undefined;
+    await writeResearch(me, prospectId, o.research ?? null, language);
+    const { brief } = await briefFor(await senderOf(me), prospectId, { kind: "first", language, tone, extra: o.extra?.trim() || null });
+    const out = await generateEmail(brief);
+    back(prospectId);
+    return { ok: true, data: { ...out, language } };
   } catch (e) { return fail(e); }
 }
 
-export async function sendFirstEmail(prospectId: string, payload: { to: string; cc?: string; subject: string; body: string; model?: string; autoFollowUp: boolean }): Promise<Result> {
-  try { await sendFirstEmailInner(prospectId, payload); return { ok: true, data: undefined }; } catch (e) { return fail(e); }
+type FirstEmail = { to: string; cc?: string; subject: string; body: string; model?: string; autoFollowUp: boolean; tone?: Tone };
+export async function sendFirstEmail(prospectId: string, payload: FirstEmail): Promise<Result<{ language: Lang; followUps: number }>> {
+  try { return { ok: true, data: await sendFirstEmailInner(prospectId, payload) }; } catch (e) { return fail(e); }
 }
-async function sendFirstEmailInner(prospectId: string, payload: { to: string; cc?: string; subject: string; body: string; model?: string; autoFollowUp: boolean }) {
+async function sendFirstEmailInner(prospectId: string, payload: FirstEmail) {
   const me = await getMe();
   if (!/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(payload.to.trim())) throw new Error("Use one email address in the To field.");
+  if (payload.cc && payload.cc.split(/[,;]/).some((x) => x.trim() && !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(x.trim()))) throw new Error("Check the Cc address.");
   await mustEdit(me, prospectId);
-  const { brief, p } = await briefFor(me, prospectId, "first");
+  const p = await one<{ do_not_contact: string | null }>("select do_not_contact from prospects where id = $1", [prospectId]);
+  if (!p) throw new Error("Prospect not found");
   if (p.do_not_contact) throw new Error(`This company is marked ${p.do_not_contact}. Nothing was sent.`);
+  // Follow-ups and the text direction go by the email actually being sent, whatever was picked before.
+  const language = langOf(`${payload.subject}\n${payload.body}`);
   const from = me.send_as ?? me.email;
   const now = new Date();
   let messageId: string;
   try {
-    messageId = await sendMail({ from, fromName: `${me.full_name} · Standouta`, to: payload.to, cc: payload.cc, subject: payload.subject, text: payload.body, rtl: brief.language === "ar" });
+    messageId = await sendMail({ from, fromName: `${me.full_name} · Standouta`, to: payload.to, cc: payload.cc, subject: payload.subject, text: payload.body, rtl: language === "ar" });
   } catch (e) {
     await q("insert into emails (prospect_id, sender_id, from_addr, to_addr, subject, body, status, error, ai_model) values ($1,$2,$3,$4,$5,$6,'failed',$7,$8)",
       [prospectId, me.user_id, from, payload.to, payload.subject, payload.body, String(e), payload.model ?? null]);
@@ -211,24 +222,41 @@ async function sendFirstEmailInner(prospectId: string, payload: { to: string; cc
     [prospectId, me.user_id, from, payload.to, payload.cc ?? null, payload.subject, payload.body, now, messageId, payload.model ?? null]);
   await q(`update prospects set stage = case when stage in ('new','researched') then 'contacted' else stage end, last_contacted_at = $2,
            owner_id = coalesce(owner_id, $3) where id = $1`, [prospectId, now, me.user_id]);
-  await log(prospectId, me.user_id, "email_sent", await points("email_sent"), { to: payload.to });
+  await log(prospectId, me.user_id, "email_sent", await points("email_sent"), { to: payload.to, language });
   await q("update emails set status = 'cancelled' where prospect_id = $1 and status = 'draft' and ai_model like 'earlier-app:%'", [prospectId]);
+  await writeResearch(me, prospectId, null, language);
 
-  if (payload.autoFollowUp) {
+  let followUps = 0;
+  if (payload.autoFollowUp && (await getConfig()).anthropicKey) {
     const cfg = await one<{ value: number[] }>("select value from settings where key = 'follow_up_days'");
     const days = cfg?.value?.length ? cfg.value : [3, 7, 14];
+    const sender = await senderOf(me);
+    const subject = /^re:/i.test(payload.subject) ? payload.subject : `Re: ${payload.subject}`;
     let prev = { subject: payload.subject, body: payload.body };
     for (const [i, d] of days.entries()) {
-      if (!(await getConfig()).anthropicKey) break;
-      const fu = await generateEmail({ ...brief, kind: "follow_up", step: i + 1, previousEmail: prev });
-      const subject = /^re:/i.test(payload.subject) ? payload.subject : `Re: ${payload.subject}`;
-      await q(`insert into emails (prospect_id, sender_id, from_addr, to_addr, subject, body, status, scheduled_at, in_reply_to, step, ai_model)
-               values ($1,$2,$3,$4,$5,$6,'scheduled',$7,$8,$9,$10)`,
-        [prospectId, me.user_id, from, payload.to, subject, fu.body, new Date(now.getTime() + d * 864e5), messageId, i + 1, fu.model]);
+      const { brief } = await briefFor(sender, prospectId, { kind: "follow_up", step: i + 1, language, tone: payload.tone, previousEmail: prev });
+      const fu = await generateEmail(brief);
+      await q(`insert into emails (prospect_id, sender_id, from_addr, to_addr, cc, subject, body, status, scheduled_at, in_reply_to, step, ai_model)
+               values ($1,$2,$3,$4,$5,$6,$7,'scheduled',$8,$9,$10,$11)`,
+        [prospectId, me.user_id, from, payload.to, null, subject, fu.body, new Date(now.getTime() + d * 864e5), messageId, i + 1, fu.model]);
       prev = { subject, body: fu.body };
+      followUps++;
     }
   }
   back(prospectId);
+  return { language, followUps };
+}
+
+/** Writes a queued follow-up again in the language of the first email. */
+export async function rewriteQueuedFollowUp(emailId: string): Promise<Result<{ body: string; language: Lang }>> {
+  try {
+    const me = await getMe();
+    const e = await one<{ prospect_id: string; sender_id: string | null }>("select prospect_id, sender_id from emails where id = $1", [emailId]);
+    if (!e || (!isLead(me.role) && e.sender_id !== me.user_id)) throw new Error("This follow-up isn't yours to change.");
+    const r = await rewriteFollowUp(emailId);
+    back(e.prospect_id);
+    return { ok: true, data: r };
+  } catch (e) { return fail(e); }
 }
 
 export async function updateScheduled(emailId: string, f: FormData) {
@@ -236,7 +264,7 @@ export async function updateScheduled(emailId: string, f: FormData) {
   const e = await one<{ prospect_id: string; sender_id: string }>("select prospect_id, sender_id from emails where id = $1", [emailId]);
   if (!e || (!isLead(me.role) && e.sender_id !== me.user_id)) throw new Error("Not your email");
   if (s(f, "action") === "cancel") await q("update emails set status = 'cancelled' where id = $1 and status = 'scheduled'", [emailId]);
-  else await q("update emails set subject = $2, body = $3, scheduled_at = coalesce($4, scheduled_at) where id = $1 and status = 'scheduled'",
+  else await q("update emails set subject = $2, body = $3, scheduled_at = coalesce($4, scheduled_at), lang_fix = false where id = $1 and status = 'scheduled'",
     [emailId, s(f, "subject"), s(f, "body"), s(f, "scheduled_at") ? new Date(s(f, "scheduled_at")!) : null]);
   back(e.prospect_id);
 }
@@ -455,6 +483,28 @@ export async function saveNotifyPrefs(prefs: Partial<Record<NotifyKind, boolean>
   const clean = Object.fromEntries(keys.map((k) => [k, prefs[k] !== false]));
   await q("update members set notify = $2 where user_id = $1", [me.user_id, clean]);
   revalidatePath("/settings");
+}
+
+/** Each person's own settings for emails to prospects and for the prospects list. */
+export async function saveMyPrefs(prefs: Partial<OutreachPrefs>): Promise<Result<OutreachPrefs>> {
+  try {
+    const me = await getMe();
+    const cur = await prefsFor(me.user_id);
+    const next = prefsOf({ ...cur, ...prefs });
+    await q("update members set prefs = coalesce(prefs, '{}'::jsonb) || $2::jsonb where user_id = $1", [me.user_id, JSON.stringify(next)]);
+    revalidatePath("/settings"); revalidatePath("/prospects");
+    return { ok: true, data: next };
+  } catch (e) { return fail(e); }
+}
+/** Rules the writer follows in every email from the team, set by Amir or Nouran. */
+export async function saveWriterRules(rules: string): Promise<Result> {
+  try {
+    const me = await getMe();
+    if (!isLead(me.role)) throw new Error("Only Amir or Nouran set the team's email rules.");
+    await q("insert into settings (key, value) values ('writer_rules', $1::jsonb) on conflict (key) do update set value = excluded.value", [JSON.stringify(rules.trim().slice(0, 1500))]);
+    revalidatePath("/team"); revalidatePath("/settings");
+    return { ok: true, data: undefined };
+  } catch (e) { return fail(e); }
 }
 
 // ---------- Connections (owner only) ----------

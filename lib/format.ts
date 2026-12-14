@@ -14,3 +14,10 @@ export const ago = (d: string | Date | null | undefined) => {
 };
 export const initials = (n: string) => n.split(/\s+/).map((x) => x[0]).slice(0, 2).join("").toUpperCase();
 export const isArabic = (s: string) => /[؀-ۿ]/.test(s);
+/** Which language a piece of text is mostly written in: more Arabic letters than Latin ones means Arabic. */
+export const langOf = (s: string | null | undefined): "ar" | "en" => {
+  const t = s ?? "";
+  const ar = (t.match(/[؀-ۿ]/g) ?? []).length;
+  const la = (t.match(/[A-Za-z]/g) ?? []).length;
+  return ar > la ? "ar" : "en";
+};

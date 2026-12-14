@@ -4,11 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Search, Plus, Table2, Columns3, LayoutGrid, SlidersHorizontal, X, Star, Mail, Phone, MessageCircle, StickyNote,
-  ArrowUpDown, ArrowUp, ArrowDown, ExternalLink, Check, Download, Bookmark, Trash2, CalendarClock, UserRound, Tag, Shuffle, Loader2,
+  ArrowUpDown, ArrowUp, ArrowDown, ExternalLink, Check, Download, Bookmark, Trash2, CalendarClock, UserRound, Tag, Shuffle, Loader2, ArrowRight, PenLine, Settings2,
 } from "lucide-react";
 import { Dialog } from "@/components/doc-editor";
 import { STAGES, SERVICES, stageOf, invalidReasonLabel, type Stage } from "@/lib/types";
-import { StageBadge, Avatar } from "@/components/ui";
+import { StageBadge, Avatar, Bar } from "@/components/ui";
 import { Notes } from "@/components/notes";
 import { InvalidReasonChoice } from "@/components/prospect-actions";
 import { bulkProspects, setStage, setNextAction, saveView, deleteView, listNotes, smartAssign, type Note } from "@/app/actions";
@@ -30,18 +30,18 @@ type F = {
 };
 const LISTS = ["stage", "owner", "city", "industry", "source", "service", "tag", "contact"] as const;
 const EMPTY: F = { q: "", scope: "all", view: "table", sort: "updated", dir: "desc", stage: [], owner: [], city: [], industry: [], source: [], service: [], tag: [], fit: 0, contact: [], next: "", touched: "", dnc: false };
-function parse(sp: URLSearchParams): F {
+function parse(sp: URLSearchParams, defaultView: F["view"] = "table"): F {
   const f: F = { ...EMPTY, ...Object.fromEntries(LISTS.map((k) => [k, []])) } as F;
   f.q = sp.get("q") ?? ""; f.scope = sp.get("scope") ?? "all";
-  const v = sp.get("view"); f.view = v === "board" || v === "cards" ? v : "table";
+  const v = sp.get("view"); f.view = v === "board" || v === "cards" || v === "table" ? v : defaultView;
   f.sort = sp.get("sort") ?? "updated"; f.dir = sp.get("dir") === "asc" ? "asc" : "desc";
   for (const k of LISTS) f[k] = (sp.get(k) ?? "").split(",").filter(Boolean);
   f.fit = Number(sp.get("fit") ?? 0) || 0; f.next = sp.get("next") ?? ""; f.touched = sp.get("touched") ?? ""; f.dnc = sp.get("dnc") === "1";
   return f;
 }
-function serialize(f: F) {
+function serialize(f: F, defaultView: F["view"] = "table") {
   const u = new URLSearchParams();
-  if (f.q) u.set("q", f.q); if (f.scope !== "all") u.set("scope", f.scope); if (f.view !== "table") u.set("view", f.view);
+  if (f.q) u.set("q", f.q); if (f.scope !== "all") u.set("scope", f.scope); if (f.view !== defaultView) u.set("view", f.view);
   if (f.sort !== "updated") u.set("sort", f.sort); if (f.dir !== "desc") u.set("dir", f.dir);
   for (const k of LISTS) if (f[k].length) u.set(k, f[k].join(","));
   if (f.fit) u.set("fit", String(f.fit)); if (f.next) u.set("next", f.next); if (f.touched) u.set("touched", f.touched); if (f.dnc) u.set("dnc", "1");
@@ -59,13 +59,31 @@ const rel = (d: string | null) => {
 };
 const label = (s: string) => s.replace(/[-_]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
-const SCOPES: [string, string][] = [["all", "All"], ["mine", "Mine"], ["pool", "Not assigned"], ["due", "Follow up due"], ["replied", "Replied"], ["hero", "Hero five"]];
+const SCOPES: [string, string][] = [["all", "All"], ["todo", "To contact"], ["mine", "Mine"], ["pool", "Not assigned"], ["due", "Follow up due"], ["replied", "Replied"], ["hero", "Hero five"]];
+/** Stages where the work with a company is over. People can hide them from the list in Settings. */
+const FINISHED: Stage[] = ["lost", "invalid", "no_need"];
+/** Whether a row belongs in one of the quick lists above the table. */
+function inScope(r: Row, scope: string, meId: string, today: number) {
+  switch (scope) {
+    case "todo": return r.owner_id === meId && (r.stage === "new" || r.stage === "researched") && !r.do_not_contact;
+    case "mine": return r.owner_id === meId;
+    case "pool": return !r.owner_id;
+    case "hero": return r.is_hero;
+    case "replied": return r.stage === "replied";
+    case "due": return !!r.next_action_at && new Date(r.next_action_at).getTime() < today + DAY;
+    default: return true;
+  }
+}
+export type ListPrefs = { list_view: "table" | "board" | "cards"; hide_finished: boolean };
+export type Progress = { contacted: number; target: number; left: number; next: { id: string; company: string } | null };
 const SORTS: [string, string][] = [["updated", "Last updated"], ["company", "Company"], ["fit", "Fit"], ["next", "Next action"], ["contacted", "Last contacted"], ["stage", "Stage"], ["created", "Date added"], ["notes", "Notes"]];
 
-export function ProspectsWorkspace({ rows: initial, team, views: initialViews, me }: { rows: Row[]; team: Member[]; views: View[]; me: { id: string; lead: boolean } }) {
+export function ProspectsWorkspace({ rows: initial, team, views: initialViews, me, prefs, progress }: { rows: Row[]; team: Member[]; views: View[]; me: { id: string; lead: boolean }; prefs: ListPrefs; progress: Progress | null }) {
   const router = useRouter();
   const sp = useSearchParams();
-  const [f, setF] = useState<F>(() => parse(new URLSearchParams(sp.toString())));
+  const dv = prefs.list_view;
+  const [f, setF] = useState<F>(() => parse(new URLSearchParams(sp.toString()), dv));
+  const [showFinished, setShowFinished] = useState(!prefs.hide_finished);
   const [rows, setRows] = useState(initial);
   const [views, setViews] = useState(initialViews);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -82,10 +100,10 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
   useEffect(() => setRows(initial), [initial]);
   // Keep the address bar in step with the filters, without reloading the page.
   useEffect(() => {
-    const qs = serialize(f);
+    const qs = serialize(f, dv);
     window.history.replaceState(null, "", qs ? `/prospects?${qs}` : "/prospects");
     setLimit(100);
-  }, [f]);
+  }, [f, dv]);
   // "/" jumps to search, Escape closes panels.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -109,17 +127,20 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
     return { city: count((r) => [r.city]), industry: count((r) => [r.industry]), source: count((r) => [r.source]), tag: count((r) => r.tags ?? []), service: count((r) => r.services ?? []) };
   }, [rows]);
 
+  // Finished companies stay hidden only while nobody asks for those stages.
+  const hidingFinished = !showFinished && !f.stage.some((x) => FINISHED.includes(x as Stage));
+  const scopeCounts = useMemo(() => {
+    const today = startOfToday();
+    return Object.fromEntries(SCOPES.map(([k]) => [k, rows.filter((r) => inScope(r, k, me.id, today) && !(hidingFinished && FINISHED.includes(r.stage)) && (f.dnc || !r.do_not_contact)).length]));
+  }, [rows, me.id, hidingFinished, f.dnc]);
   const filtered = useMemo(() => {
     const today = startOfToday();
     const needle = f.q.trim().toLowerCase();
     const out = rows.filter((r) => {
       if (needle && ![r.company, r.domain, r.city, r.industry, r.last_note, ...(r.tags ?? [])].some((v) => v?.toLowerCase().includes(needle))) return false;
-      if (f.scope === "mine" && r.owner_id !== me.id) return false;
-      if (f.scope === "pool" && r.owner_id) return false;
-      if (f.scope === "hero" && !r.is_hero) return false;
-      if (f.scope === "replied" && r.stage !== "replied") return false;
-      if (f.scope === "due" && !(r.next_action_at && new Date(r.next_action_at).getTime() < today + DAY)) return false;
+      if (!inScope(r, f.scope, me.id, today)) return false;
       if (f.stage.length && !f.stage.includes(r.stage)) return false;
+      if (hidingFinished && FINISHED.includes(r.stage)) return false;
       if (f.owner.length && !f.owner.includes(r.owner_id ?? "none")) return false;
       if (f.city.length && !f.city.includes(r.city ?? "")) return false;
       if (f.industry.length && !f.industry.includes(r.industry ?? "")) return false;
@@ -158,7 +179,8 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
     };
     out.sort((a, b) => { const x = val(a), y = val(b); const c = x < y ? -1 : x > y ? 1 : 0; return f.dir === "asc" ? c : -c; });
     return out;
-  }, [rows, f, me.id]);
+  }, [rows, f, me.id, hidingFinished]);
+  const hiddenFinished = useMemo(() => (hidingFinished ? rows.filter((r) => FINISHED.includes(r.stage) && (!f.scope || inScope(r, f.scope, me.id, startOfToday()))).length : 0), [rows, hidingFinished, f.scope, me.id]);
 
   const activeChips = useMemo(() => {
     const c: { k: string; label: string; clear: () => void }[] = [];
@@ -232,17 +254,34 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
         </div>
       </div>
 
+      {progress && (progress.target > 0 || progress.left > 0) && (
+        <div className="card mb-4 flex flex-wrap items-center gap-x-5 gap-y-3 p-3.5 md:p-4">
+          {progress.target > 0 && (
+            <div className="min-w-[180px] flex-1">
+              <div className="mb-1.5 flex items-baseline justify-between text-sm"><span className="text-zinc-300">Contacted this month</span><span className="tabular-nums text-zinc-400"><span className="font-semibold text-mineral">{progress.contacted}</span> of {progress.target}</span></div>
+              <Bar value={progress.contacted} max={progress.target} />
+            </div>
+          )}
+          <button onClick={() => setF((x) => ({ ...EMPTY, view: x.view, scope: "todo", sort: "fit", dir: "desc" }))} className="text-left text-sm text-zinc-300 hover:text-mineral">
+            <span className="font-semibold tabular-nums text-mineral">{progress.left}</span> in your list to contact
+          </button>
+          {progress.next ? (
+            <Link href={`/prospects/${progress.next.id}`} className="btn-primary min-w-0 max-w-full"><PenLine size={15} className="shrink-0" /> <span className="truncate" dir="auto">Start with {progress.next.company}</span> <ArrowRight size={15} className="shrink-0" /></Link>
+          ) : <span className="text-sm text-zinc-500">{me.lead ? "Nothing left to contact in your list." : "Nothing left to contact. Ask Nouran for more."}</span>}
+        </div>
+      )}
+
       {/* Scopes + saved views */}
       <div className="mb-3 flex items-center gap-2 overflow-x-auto pb-1">
-        {SCOPES.filter(([v]) => me.lead || !["mine", "pool"].includes(v)).map(([v, l]) => (
+        {SCOPES.filter(([v]) => (me.lead || !["mine", "pool"].includes(v)) && (v !== "todo" || progress)).map(([v, l]) => (
           <button key={v} onClick={() => set("scope", v)} className={`chip shrink-0 py-1.5 ${f.scope === v ? "bg-mineral text-[#20211f]" : "border border-zinc-700 text-zinc-400 hover:text-zinc-200"}`}>
-            {v === "hero" && <Star size={12} />}{l}
+            {v === "hero" && <Star size={12} />}{l}<span className={`tabular-nums ${f.scope === v ? "text-[#20211f]/60" : "text-zinc-600"}`}>{scopeCounts[v] ?? 0}</span>
           </button>
         ))}
         {views.length > 0 && <span className="mx-1 h-5 w-px shrink-0 bg-line" />}
         {views.map((v) => (
           <span key={v.id} className="group inline-flex shrink-0 items-center">
-            <button onClick={() => setF(parse(new URLSearchParams(v.query)))} className="chip border border-blue/40 py-1.5 text-blue hover:border-blue"><Bookmark size={12} /> {v.name}</button>
+            <button onClick={() => setF(parse(new URLSearchParams(v.query), dv))} className="chip border border-blue/40 py-1.5 text-blue hover:border-blue"><Bookmark size={12} /> {v.name}</button>
             {v.mine && <button title="Delete view" className="ml-0.5 hidden rounded-full p-1 text-zinc-500 hover:text-coral group-hover:inline" onClick={() => { deleteView(v.id); setViews((x) => x.filter((y) => y.id !== v.id)); }}><X size={12} /></button>}
           </span>
         ))}
@@ -285,6 +324,13 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
         </div>
       )}
 
+      {hiddenFinished > 0 && (
+        <p className="mb-3 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+          {hiddenFinished} finished {hiddenFinished === 1 ? "company is" : "companies are"} hidden (Lost, Invalid, No need).
+          <button onClick={() => setShowFinished(true)} className="text-zinc-300 underline-offset-2 hover:text-mineral hover:underline">Show them</button>
+          <Link href="/settings#list" className="inline-flex items-center gap-1 hover:text-mineral"><Settings2 size={12} /> Change in Settings</Link>
+        </p>
+      )}
       {msg && <p className="mb-3 flex items-center gap-2 text-sm text-zinc-300"><Check size={15} className="text-citron" /> {msg} <button className="text-zinc-500" onClick={() => setMsg(null)}><X size={13} /></button></p>}
 
       {/* Bulk bar */}
@@ -539,6 +585,12 @@ function Peek({ r, owner, me, onClose, onMove, onNext, onNote }: { r: Row; owner
           </div>
           <button onClick={onClose} className="rounded-full p-2 text-zinc-400 hover:bg-raised hover:text-mineral" aria-label="Close"><X size={18} /></button>
         </div>
+
+        {canEdit && (r.stage === "new" || r.stage === "researched") && !r.do_not_contact ? (
+          <Link href={`/prospects/${r.id}`} className="btn-primary mb-4 w-full justify-center py-2.5"><PenLine size={15} /> {r.stage === "researched" ? "Finish the email" : "Research and write the email"}</Link>
+        ) : (
+          <Link href={`/prospects/${r.id}`} className="btn-ghost mb-4 w-full justify-center py-2.5">Open the full page <ArrowRight size={15} /></Link>
+        )}
 
         <div className="mb-4 grid grid-cols-2 gap-2 text-sm">
           <div className="rounded-2xl border border-line p-3"><div className="label">Owner</div>{owner ? <span className="flex items-center gap-2"><Avatar name={owner.name} color={owner.color} size={22} />{owner.name}</span> : <span className="flex items-center gap-1.5 text-zinc-400"><UserRound size={14} /> Unclaimed</span>}</div>

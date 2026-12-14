@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ExternalLink, Globe, Briefcase as Linkedin, Phone, Mail, ArrowLeft, MessageCircle, Building2, FileText } from "lucide-react";
+import { ExternalLink, Globe, Briefcase as Linkedin, Phone, Mail, ArrowLeft, ArrowRight, MessageCircle, Building2, FileText } from "lucide-react";
 import { NewDoc } from "@/components/new-doc";
 import { templateLists } from "@/lib/biz";
 import { getMe, isLead } from "@/lib/me";
@@ -12,9 +12,11 @@ import { Section, Avatar, Empty } from "@/components/ui";
 import { StagePicker, HeroToggle, OwnerSelect, DoNotContact } from "@/components/prospect-actions";
 import { ResearchForm } from "@/components/research-form";
 import { Composer } from "@/components/composer";
+import { OutreachProvider } from "@/components/outreach-context";
+import { prefsFor, languageFor, nextInQueue } from "@/lib/outreach";
 import { ScheduledEmail } from "@/components/scheduled-email";
 import { TaskCheck } from "@/components/task-check";
-import { ago, dayTime, isArabic } from "@/lib/format";
+import { ago, dayTime, isArabic, langOf } from "@/lib/format";
 import { stageOf, invalidReasonLabel, type Stage } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -49,10 +51,22 @@ export default async function ProspectPage({ params, searchParams }: { params: P
   const lists = isLead(me.role) ? await templateLists() : null;
   const sent = emails.filter((e) => e.status !== "scheduled" && e.status !== "cancelled" && e.status !== "draft");
   const scheduled = emails.filter((e) => e.status === "scheduled");
+  const [prefs, next] = await Promise.all([prefsFor(me.user_id), nextInQueue(me.user_id, id)]);
+  // Once a first email has gone, its language is the thread's language; before that, the one picked for this company or the person's own default.
+  const firstOut = sent.find((e) => e.direction === "out" && e.step === 0 && e.status === "sent");
+  const threadLang = firstOut ? langOf(`${firstOut.subject ?? ""}\n${firstOut.body ?? ""}`) : null;
+  const language = threadLang ?? languageFor(r, prefs);
 
   return (
     <div className="space-y-4">
-      <Link href="/prospects" className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-mineral"><ArrowLeft size={15} /> Prospects</Link>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link href="/prospects" className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-mineral"><ArrowLeft size={15} /> Prospects</Link>
+        {next && (
+          <Link href={`/prospects/${next.id}`} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-sm text-zinc-300 hover:border-zinc-400 hover:text-mineral" title="The next company in your list that still needs a first email">
+            <span className="text-zinc-500">Next to contact</span> <span className="truncate" dir="auto">{next.company}</span> <ArrowRight size={14} className="shrink-0" />
+          </Link>
+        )}
+      </div>
       {sp.dup && <p className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-200">This company was already in the list, so I opened it for you.</p>}
 
       <div className="card p-5">
@@ -89,16 +103,34 @@ export default async function ProspectPage({ params, searchParams }: { params: P
           <Section title={`Notes${notes.length ? ` · ${notes.length}` : ""}`}>
             <Notes prospectId={id} initial={JSON.parse(JSON.stringify(notes))} meId={me.user_id} isLead={isLead(me.role)} />
           </Section>
-          <Section title="1 · Research">
-            {p.main_pain && <p className="mb-3 rounded-xl bg-raised p-3 text-sm text-zinc-300"><span className="text-zinc-500">Earlier research: </span>{p.main_pain}</p>}
-            {canEdit ? <ResearchForm id={id} initial={{ checks: r?.checks ?? {}, notes: r?.notes ?? null, opportunities: r?.opportunities?.length ? r.opportunities : [], language: r?.language ?? (p.country === "EG" ? "en" : "en") }} /> : <p className="muted">{r?.notes ?? "No research yet."}</p>}
-            {p.legacy_notes && <details className="mt-3 text-xs text-zinc-500"><summary className="cursor-pointer">Notes from the earlier research tool</summary><pre className="mt-2 whitespace-pre-wrap font-sans">{p.legacy_notes}</pre></details>}
-          </Section>
+          <OutreachProvider language={language} initial={{ checks: r?.checks ?? {}, notes: r?.notes ?? "", offers: r?.opportunities?.length ? r.opportunities : [] }}>
+            <Section title="1 · Research">
+              {p.main_pain && <p className="mb-3 rounded-xl bg-raised p-3 text-sm text-zinc-300" dir="auto"><span className="text-zinc-500">Earlier research: </span>{p.main_pain}</p>}
+              {canEdit ? <ResearchForm id={id} /> : <p className="muted">{r?.notes ?? "No research yet."}</p>}
+              {p.legacy_notes && <details className="mt-3 text-xs text-zinc-500"><summary className="cursor-pointer">Notes from the earlier research tool</summary><pre className="mt-2 whitespace-pre-wrap font-sans" dir="auto">{p.legacy_notes}</pre></details>}
+            </Section>
 
-          <Section title="2 · Email">
-            {canEdit ? <Composer id={id} defaultTo={defaultTo} blocked={p.do_not_contact} followUpDays={cfg.followUpDays} saved={saved} /> : <p className="muted">Claim this prospect to write to them.</p>}
-            {scheduled.length > 0 && <div className="mt-4 space-y-2">{scheduled.map((e) => <ScheduledEmail key={e.id} e={{ id: e.id, subject: e.subject, body: e.body, step: e.step, scheduled_at: new Date(e.scheduled_at).toISOString() }} prospectId={id} />)}</div>}
-          </Section>
+            <Section title={firstOut ? "2 · Email" : "2 · Write and send"}>
+              {!canEdit ? <p className="muted">Only {p.owner_name ?? "the owner"} or a lead can write to them.</p>
+                : !firstOut ? <Composer id={id} defaultTo={defaultTo} blocked={p.do_not_contact} followUpDays={cfg.followUpDays} saved={saved} tone={prefs.tone} autoFollowUp={prefs.auto_follow_up} next={next} />
+                : (
+                  <>
+                    <p className="muted">First email sent {ago(firstOut.sent_at)} in {threadLang === "ar" ? "Arabic" : "English"}{scheduled.length ? ". Follow-ups waiting to go are below." : ". The conversation is further down."}</p>
+                    {next && (
+                      <Link href={`/prospects/${next.id}`} className={`mt-3 w-full justify-center py-3 sm:w-auto ${Date.now() - new Date(firstOut.sent_at).getTime() < 3600e3 ? "btn-primary" : "btn-ghost"}`}>
+                        <span className="truncate" dir="auto">Next to contact: {next.company}</span> <ArrowRight size={16} className="shrink-0" />
+                      </Link>
+                    )}
+                    {next && <p className="mt-1.5 text-xs text-zinc-500">{next.left - 1 > 0 ? `${next.left - 1} more after that in your list to contact.` : "That's the last one in your list to contact."}</p>}
+                    <details className="mt-3">
+                      <summary className="cursor-pointer text-sm text-brand">Write another email</summary>
+                      <div className="mt-3"><Composer id={id} defaultTo={defaultTo} blocked={p.do_not_contact} followUpDays={cfg.followUpDays} tone={prefs.tone} autoFollowUp={false} next={next} /></div>
+                    </details>
+                  </>
+                )}
+              {scheduled.length > 0 && <div className="mt-4 space-y-2">{scheduled.map((e) => <ScheduledEmail key={e.id} e={{ id: e.id, subject: e.subject, body: e.body, step: e.step, lang_fix: e.lang_fix, scheduled_at: new Date(e.scheduled_at).toISOString() }} prospectId={id} threadLang={threadLang} />)}</div>}
+            </Section>
+          </OutreachProvider>
 
           <Section title="Conversation">
             {sent.length === 0 ? <Empty>No emails yet.</Empty> : (

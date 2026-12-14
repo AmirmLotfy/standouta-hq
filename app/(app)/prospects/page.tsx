@@ -1,6 +1,7 @@
 import { getMe, isLead } from "@/lib/me";
-import { q } from "@/lib/db";
-import { members } from "@/lib/data";
+import { q, one } from "@/lib/db";
+import { members, MONTH_START } from "@/lib/data";
+import { prefsFor, nextInQueue } from "@/lib/outreach";
 import { ProspectsWorkspace, type Row, type View } from "@/components/prospects-workspace";
 
 export const dynamic = "force-dynamic";
@@ -21,8 +22,22 @@ export default async function Prospects() {
     members(),
     q<View>(`select id, name, query, shared, user_id = $1 as mine from saved_views where user_id = $1 or shared order by created_at`, [me.user_id]),
   ]);
+  const [prefs, next, mine] = await Promise.all([
+    prefsFor(me.user_id),
+    nextInQueue(me.user_id),
+    one<{ contacted: number; target: number; owns: number }>(`select
+        (select count(distinct prospect_id)::int from activities where actor_id = $1 and kind = 'email_sent' and created_at >= ${MONTH_START}) contacted,
+        (select monthly_contact_target from members where user_id = $1) target,
+        (select count(*)::int from prospects where owner_id = $1) owns`, [me.user_id]),
+  ]);
+  // The strip at the top is for people who work their own list; Amir sees it only once prospects are given to him.
+  const progress = mine && (mine.owns > 0 || mine.target > 0)
+    ? { contacted: mine.contacted, target: mine.target ?? 0, left: next?.left ?? 0, next: next ? { id: next.id, company: next.company } : null }
+    : null;
   return (
     <ProspectsWorkspace
+      prefs={{ list_view: prefs.list_view, hide_finished: prefs.hide_finished }}
+      progress={progress}
       rows={JSON.parse(JSON.stringify(rows))}
       team={team.map((t) => ({ id: t.user_id, name: t.full_name, color: t.color, role: t.role }))}
       views={views}

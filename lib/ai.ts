@@ -37,29 +37,38 @@ export type EmailBrief = {
   findings: string[];      // what the researcher saw
   notes?: string | null;   // researcher's free notes
   offers: string[];        // services chosen to propose
-  senderName: string;
+  senderName: string;      // as it should appear in the sign-off, in the email's language
   senderTitle?: string | null;
   previousEmail?: { subject: string; body: string } | null;
   tone?: "warm" | "direct" | "bold";
   extra?: string | null;   // "make it shorter", "mention Ramadan" ...
+  teamRules?: string | null;     // rules Amir or Nouran set for every email (Team page)
+  personalNotes?: string | null; // how this sender likes to write (their Settings)
 };
 
 const SYSTEM = `You write cold outreach emails for Standouta (standouta.com), a digital studio from Cairo that serves brands in Saudi Arabia and Egypt: websites, e-commerce, mobile apps, AI automation, SaaS, branding, social media design, content, marketing strategy and media buying.
 
 Write like a sharp senior strategist who actually looked at the prospect's business, never like a template.
+- Language: write the subject and the whole body in the language the brief names, and only that language. The findings, notes, team rules and earlier emails may be in another language; that never changes the language you write in. Brand names, product names and web addresses stay as they are.
 - Open with one specific observation about their business taken from the findings. No flattery, no "I hope this finds you well".
 - Tie that observation to one clear business outcome (more bookings, more online orders, stronger brand recall), then name only the offers given.
 - One low-effort ask: a 15-minute call or permission to send a short concept. No attachments promised unless the notes say so.
 - 70 to 130 words for a first email, 40 to 80 for a follow-up. Short paragraphs. Plain text, no markdown, no emojis.
 - Subject: under 7 words, specific to them, no clickbait.
 - Arabic emails: Modern Standard Arabic with a natural Gulf-friendly business tone when the prospect is in Saudi Arabia, Egyptian-friendly MSA for Egypt. Right-to-left text only, no transliteration.
+- Tone: warm is friendly and human; direct is brief and businesslike; bold is confident and opinionated, with one striking idea. Never rude.
 - Never invent facts, numbers, clients or results that are not in the brief.
-- End with the sender's first name and title on separate lines, then "Standouta".
+- End with the sign-off lines exactly as the brief gives them.
 - A follow-up must add one new angle or a tiny idea, refer back briefly, and stay polite. Never guilt-trip.`;
 
+const LANG_NAME = { ar: "Arabic", en: "English" } as const;
+type Turn = { role: "user" | "assistant"; content: string };
+
 function render(b: EmailBrief) {
+  const lang = LANG_NAME[b.language];
   return [
-    `Write a ${b.kind === "first" ? "first cold email" : `follow-up #${b.step ?? 1}`} in ${b.language === "ar" ? "Arabic" : "English"}.`,
+    `Language: ${lang}. Write the subject and the whole body in ${lang}.`,
+    `Write a ${b.kind === "first" ? "first cold email" : `follow-up #${b.step ?? 1}`}.`,
     `Company: ${b.company}${b.website ? ` (${b.website})` : ""}`,
     b.industry && `Industry: ${b.industry}`,
     b.city && `Location: ${b.city}`,
@@ -67,26 +76,47 @@ function render(b: EmailBrief) {
     `What we found: ${b.findings.length ? b.findings.join("; ") : "nothing specific yet"}`,
     b.notes && `Researcher notes: ${b.notes}`,
     `Offer: ${b.offers.join(", ") || "a website and digital presence review"}`,
-    `Sender: ${b.senderName}${b.senderTitle ? `, ${b.senderTitle}` : ""}`,
+    `Sign-off lines:\n${b.senderName}${b.senderTitle ? `\n${b.senderTitle}` : ""}\nStandouta`,
     `Tone: ${b.tone ?? "warm"}`,
+    b.teamRules && `Team rules for every email: ${b.teamRules}`,
+    b.personalNotes && `How the sender likes to write: ${b.personalNotes}`,
     b.previousEmail && `Previous email we sent:\nSubject: ${b.previousEmail.subject}\n${b.previousEmail.body}`,
     b.extra && `Extra instruction from the sender: ${b.extra}`,
+    `Remember: the whole email, subject included, must be in ${lang}.`,
   ].filter(Boolean).join("\n");
+}
+
+/** Mostly Arabic letters means Arabic, so an English email that names an Arabic company still counts as English. */
+function langOfText(s: string): "ar" | "en" {
+  const ar = (s.match(/[\u0600-\u06FF]/g) ?? []).length;
+  const la = (s.match(/[A-Za-z]/g) ?? []).length;
+  return ar > la ? "ar" : "en";
 }
 
 export async function generateEmail(brief: EmailBrief): Promise<GeneratedEmail> {
   const client = await claude();
+  const lang = LANG_NAME[brief.language];
   for (const model of [OUTREACH_MODEL, FALLBACK_MODEL]) {
-    const res = await client.messages.parse({
+    const ask = (messages: Turn[]) => client.messages.parse({
       model,
       max_tokens: 4000,
       system: SYSTEM,
       output_config: { effort: "low", format: zodOutputFormat(Email) },
-      messages: [{ role: "user", content: render(brief) }],
+      messages,
     });
+    const first: Turn = { role: "user", content: render(brief) };
+    const res = await ask([first]);
     if (res.stop_reason === "refusal") continue; // retry once on the previous Sonnet
     if (!res.parsed_output) throw new Error("The writer returned no email. Try again.");
-    return { ...res.parsed_output, model };
+    let out = res.parsed_output;
+    // The language the person picked is not a suggestion: check the result, and ask once more if it came back in the other one.
+    if (langOfText(`${out.subject}\n${out.body}`) !== brief.language) {
+      const again = await ask([first, { role: "assistant", content: JSON.stringify(out) }, { role: "user", content: `That email is not in ${lang}. Write the same email again, subject and body, entirely in ${lang}.` }]);
+      if (!again.parsed_output || langOfText(`${again.parsed_output.subject}\n${again.parsed_output.body}`) !== brief.language)
+        throw new Error(`The writer didn't manage it in ${lang} this time. Tap Write again.`);
+      out = again.parsed_output;
+    }
+    return { ...out, model };
   }
   throw new Error("The writer declined this request. Edit the notes and try again.");
 }

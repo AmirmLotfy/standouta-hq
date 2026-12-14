@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { Wordmark, Mark } from "./brand";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { Home, BellRing, Plug, Target, CheckSquare, CalendarDays, Briefcase, FileText, Wallet, Users, LogOut, Inbox, MessagesSquare, Activity, FileSearch } from "lucide-react";
+import { Home, SlidersHorizontal, Plug, Target, CheckSquare, CalendarDays, Briefcase, FileText, Wallet, Users, LogOut, Inbox, MessagesSquare, Activity, FileSearch } from "lucide-react";
 import { Avatar } from "./ui";
 
 const ITEMS = [
@@ -21,7 +21,7 @@ const ITEMS = [
   { href: "/activity", label: "My activity", icon: Activity },
   { href: "/team", label: "Team", icon: Users, lead: true },
   { href: "/connections", label: "Connections", icon: Plug, owner: true },
-  { href: "/settings", label: "App & notifications", icon: BellRing },
+  { href: "/settings", label: "Settings", icon: SlidersHorizontal },
 ];
 const MOBILE = ["/", "/prospects", "/chat", "/tasks", "/calendar"];
 

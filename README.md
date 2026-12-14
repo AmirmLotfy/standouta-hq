@@ -23,3 +23,11 @@ Points (editable on Team): research 2, email 3, follow-up 1, call 2, reply 10, m
 ## Email
 Zoho SMTP/IMAP with app passwords. shahd@ and osama@ are aliases in nouran@'s mailbox, so one app password sends as all three.
 Follow-ups and reply tracking run from /api/cron/tick (daily cron + "Check inbox now" on Team).
+
+## Writing to prospects
+- The language is picked in the Write step on each prospect page (Arabic or English), together with the tone. Whatever is on screen in the Research step is used, saved or not, and is saved when the email is written. The company keeps that language for next time.
+- New prospect pages open on each person's own default language (Settings, Emails to prospects). Research brought over from the earlier tools says nothing about language, so it doesn't count as a choice.
+- Follow-ups are written in the language of the first email that actually went out. Queued follow-ups that don't match are marked `lang_fix` and rewritten by the next sync (`lib/tick.ts`), or at once with the Rewrite button on the prospect page.
+- Each person's Settings: default language, tone, Arabic sign-off name and title, how they like their emails written, follow-ups ticked by default, how the prospects list opens, hiding Lost, Invalid and No need. Stored in `members.prefs` (`lib/outreach.ts`).
+- Amir and Nouran set rules for every email on the Team page (`settings.writer_rules`).
+- The prospects list has a To contact list (your own New and Researched companies) and a strip with this month's progress and the next company to start; each prospect page links to the next one.

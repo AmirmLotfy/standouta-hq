@@ -1,6 +1,7 @@
 import { q, one } from "@/lib/db";
 import { sendMail, fetchRecent, mailReady } from "@/lib/mail";
 import { notify } from "@/lib/push";
+import { langOf } from "@/lib/format";
 
 /**
  * Runs every 15 minutes (Vercel cron or any scheduler with the CRON_SECRET bearer).
@@ -9,7 +10,7 @@ import { notify } from "@/lib/push";
  * 3. Prospects whose last follow-up went out 7+ days ago with no reply -> "no_reply".
  */
 export async function tick() {
-  const out = { replies: 0, sent: 0, failed: 0, noReply: 0 };
+  const out = { replies: 0, sent: 0, failed: 0, noReply: 0, rewritten: 0 };
   if (!(await mailReady())) return { ...out, note: "mail not configured" };
 
   // 1. replies
@@ -37,19 +38,27 @@ export async function tick() {
     out.replies++;
   }
 
+  // 2a. Follow-ups queued in a different language from their first email are written again first (see db/013).
+  for (const w of await q<{ id: string }>("select id from emails where status = 'scheduled' and lang_fix order by scheduled_at limit 15")) {
+    try {
+      const { rewriteFollowUp } = await import("@/lib/outreach");
+      await rewriteFollowUp(w.id);
+      out.rewritten++;
+    } catch (err) { console.error("follow-up rewrite failed", w.id, err); }
+  }
+
   // 2. due follow-ups
   const fuPts = (await one<{ v: number }>("select (value->>'follow_up_sent')::int v from settings where key='points'"))?.v ?? 1;
-  const due = await q(`select e.*, m.full_name, m.user_id, r.language from emails e
+  const due = await q(`select e.*, m.full_name, m.user_id from emails e
       join prospects p on p.id = e.prospect_id
       left join members m on m.user_id = e.sender_id
-      left join research r on r.prospect_id = e.prospect_id
-      where e.status = 'scheduled' and e.scheduled_at <= now()
+      where e.status = 'scheduled' and e.scheduled_at <= now() and not e.lang_fix
         and p.do_not_contact is null and p.last_reply_at is null and p.stage in ('contacted','follow_up')
       order by e.scheduled_at limit 25`);
   const sentBy = new Map<string, string[]>();
   for (const e of due) {
     try {
-      const id = await sendMail({ from: e.from_addr, fromName: `${e.full_name} · Standouta`, to: e.to_addr, subject: e.subject, text: e.body, inReplyTo: e.in_reply_to, rtl: e.language === "ar" });
+      const id = await sendMail({ from: e.from_addr, fromName: `${e.full_name} · Standouta`, to: e.to_addr, subject: e.subject, text: e.body, inReplyTo: e.in_reply_to, rtl: langOf(e.body) === "ar" });
       await q("update emails set status = 'sent', sent_at = now(), message_id = $2 where id = $1", [e.id, id]);
       await q("update prospects set stage = 'follow_up', last_contacted_at = now() where id = $1", [e.prospect_id]);
       await q("insert into activities (prospect_id, actor_id, kind, points, meta) values ($1,$2,'follow_up_sent',$3,$4)", [e.prospect_id, e.sender_id, fuPts, { step: e.step }]);

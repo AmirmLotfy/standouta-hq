@@ -5,6 +5,8 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import pg from "pg";
 
+// Preview builds share the production database, so only production builds change it.
+if (process.env.VERCEL_ENV === "preview") { console.log("migrate: preview build, skipping"); process.exit(0); }
 const url = process.env.MIGRATE_DATABASE_URL || process.env.DATABASE_URL;
 if (!url) { console.log("migrate: no database URL, skipping"); process.exit(0); }
 const local = /localhost|host=\//.test(url);
