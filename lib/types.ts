@@ -1,7 +1,7 @@
 export type Role = "owner" | "manager" | "member";
-export type Stage = "new" | "researched" | "contacted" | "follow_up" | "replied" | "meeting" | "proposal" | "won" | "lost" | "no_reply";
+export type Stage = "new" | "researched" | "contacted" | "follow_up" | "replied" | "meeting" | "proposal" | "won" | "lost" | "no_reply" | "invalid" | "no_need";
 
-export const STAGES: { key: Stage; label: string; tone: string }[] = [
+export const STAGES: { key: Stage; label: string; tone: string; hint?: string }[] = [
   { key: "new", label: "New", tone: "border border-zinc-600 text-zinc-300" },
   { key: "researched", label: "Researched", tone: "border border-blue/50 text-blue" },
   { key: "contacted", label: "Contacted", tone: "bg-blue/15 text-blue" },
@@ -12,8 +12,21 @@ export const STAGES: { key: Stage; label: string; tone: string }[] = [
   { key: "won", label: "Won", tone: "bg-citron text-[#20211f]" },
   { key: "lost", label: "Lost", tone: "border border-coral/40 text-coral/80" },
   { key: "no_reply", label: "No reply", tone: "bg-zinc-700/40 text-zinc-400" },
+  { key: "invalid", label: "Invalid", tone: "border border-dashed border-zinc-600 text-zinc-500", hint: "The details we hold are wrong, or the company no longer exists" },
+  { key: "no_need", label: "No need", tone: "bg-mineral/10 text-zinc-300", hint: "Doing well already and doesn't need our services" },
 ];
 export const stageOf = (s: Stage) => STAGES.find((x) => x.key === s) ?? STAGES[0];
+
+/** Stages for companies that were never real prospects, so they stay out of the funnel count and out of anyone's open load. */
+export const OUT_OF_FUNNEL: Stage[] = ["invalid", "no_need"];
+
+/** Why a prospect is marked Invalid. The team picks one when they set the stage. */
+export type InvalidReason = "wrong_data" | "closed";
+export const INVALID_REASONS: { key: InvalidReason; label: string; hint: string }[] = [
+  { key: "wrong_data", label: "Wrong details", hint: "The website, email or phone we hold isn't theirs or doesn't work." },
+  { key: "closed", label: "No longer exists", hint: "The company has closed or can't be found any more." },
+];
+export const invalidReasonLabel = (r: string | null | undefined) => INVALID_REASONS.find((x) => x.key === r)?.label ?? null;
 
 /** Standouta's service menu, used in research and email generation. */
 export const SERVICES = [

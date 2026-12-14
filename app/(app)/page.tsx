@@ -4,7 +4,7 @@ import { Flame, Trophy, Mail, Repeat2, CalendarClock, ArrowRight, Star } from "l
 import { getMe } from "@/lib/me";
 import { q, one } from "@/lib/db";
 import { leaderboard, settings, streaks, taskScope, emailScope, MONTH_START, heroCount } from "@/lib/data";
-import { STAGES, type Stage } from "@/lib/types";
+import { STAGES, OUT_OF_FUNNEL, type Stage } from "@/lib/types";
 import { Ring, Section, Avatar, Bar, Empty, StageBadge } from "@/components/ui";
 import { ago, dayTime, money } from "@/lib/format";
 import { TaskCheck } from "@/components/task-check";
@@ -23,7 +23,7 @@ export default async function Home() {
   ]);
   const teamContacted = board.reduce((a, b) => a + b.contacted, 0);
   const mine = board.find((b) => b.user_id === me.user_id);
-  const totalOpen = funnel.reduce((a, b) => a + b.n, 0);
+  const totalOpen = funnel.filter((f) => !OUT_OF_FUNNEL.includes(f.stage)).reduce((a, b) => a + b.n, 0); // invalid and no-need companies were never in the funnel
   const quarter = await one(`select k.*, coalesce((select sum(amount) from money_entries m where m.kind='revenue' and extract(quarter from m.occurred_on)=k.quarter and extract(year from m.occurred_on)=k.year),0) revenue
       from kpi_quarters k where k.year = extract(year from now()) and k.quarter = extract(quarter from now())`);
   const hour = Number(new Intl.DateTimeFormat("en", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }).format(new Date()));
@@ -73,7 +73,7 @@ export default async function Home() {
       </div>
 
       <Section title="Funnel" action={<Link href="/prospects?view=board" className="text-xs text-zinc-400 hover:text-mineral">Board view</Link>}>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 lg:grid-cols-10">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-12">
           {STAGES.map((s) => {
             const n = funnel.find((f) => f.stage === s.key)?.n ?? 0;
             return (

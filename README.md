@@ -10,6 +10,7 @@ Next.js 16 + Postgres (Neon project "standouta-pro", schema `hq` only) + Better 
 
 ## Funnel
 New -> Researched -> Contacted -> Following up -> Replied -> Meeting -> Proposal -> Won / Lost / No reply.
+Two more stages take a company out of outreach before any of that: Invalid (the details we hold are wrong, or the company no longer exists; the team picks which) and No need (doing well already, doesn't need our services).
 Points (editable on Team): research 2, email 3, follow-up 1, call 2, reply 10, meeting 20, proposal 30, win 100, hero pick 5.
 
 ## Setup

@@ -9,7 +9,7 @@ export const metadata = { title: "Prospects · Standouta HQ" };
 export default async function Prospects() {
   const me = await getMe();
   const [rows, team, views] = await Promise.all([
-    q<Row>(`select p.id, p.company, p.domain, p.website, p.city, p.country, p.industry, p.stage, p.is_hero, p.owner_id, p.fit_class,
+    q<Row>(`select p.id, p.company, p.domain, p.website, p.city, p.country, p.industry, p.stage, p.invalid_reason, p.is_hero, p.owner_id, p.fit_class,
               p.do_not_contact, p.source, p.tags, p.suggested_services services, p.whatsapp is not null as has_whatsapp,
               coalesce(array_length(p.emails,1),0) + (select count(*)::int from contacts c where c.prospect_id = p.id and c.email is not null) as n_emails,
               coalesce(array_length(p.phones,1),0) as n_phones,

@@ -9,7 +9,7 @@ import { sendMail } from "@/lib/mail";
 import { notify, type NotifyKind } from "@/lib/push";
 import { getConfig } from "@/lib/secrets";
 import { inviteSomeone } from "@/lib/invite";
-import { CHECKS, STAGES, type Stage } from "@/lib/types";
+import { CHECKS, STAGES, INVALID_REASONS, OUT_OF_FUNNEL, type Stage } from "@/lib/types";
 
 const s = (f: FormData, k: string) => { const v = f.get(k); return typeof v === "string" && v.trim() ? v.trim() : null; };
 const list = (v: string | null) => (v ? v.split(/[,\n;]+/).map((x) => x.trim()).filter(Boolean) : []);
@@ -68,20 +68,24 @@ export async function assignProspect(id: string, owner: string | null) {
   back(id);
 }
 
-export async function setStage(id: string, stage: Stage, lostReason?: string): Promise<Result> {
-  try { await setStageInner(id, stage, lostReason); return { ok: true, data: undefined }; } catch (e) { return fail(e); }
+/** `reason` is the free-text note for Lost, or which kind of Invalid it is (wrong_data or closed). */
+export async function setStage(id: string, stage: Stage, reason?: string): Promise<Result> {
+  try { await setStageInner(id, stage, reason); return { ok: true, data: undefined }; } catch (e) { return fail(e); }
 }
-async function setStageInner(id: string, stage: Stage, lostReason?: string) {
+async function setStageInner(id: string, stage: Stage, reason?: string) {
   const me = await getMe();
   await mustEdit(me, id);
   if (!STAGE_KEYS.includes(stage)) throw new Error("Unknown stage");
-  const prev = await one<{ stage: Stage }>("select stage from prospects where id = $1", [id]);
-  await q("update prospects set stage = $2, lost_reason = $3, owner_id = coalesce(owner_id, $4) where id = $1", [id, stage, stage === "lost" ? lostReason ?? null : null, me.user_id]);
-  if (["won", "lost", "no_reply", "replied", "meeting", "proposal"].includes(stage))
+  const invalidReason = stage === "invalid" ? INVALID_REASONS.find((x) => x.key === reason)?.key ?? null : null;
+  if (stage === "invalid" && !invalidReason) throw new Error("Pick why it's invalid: wrong details, or the company no longer exists.");
+  const prev = await one<{ stage: Stage; invalid_reason: string | null }>("select stage, invalid_reason from prospects where id = $1", [id]);
+  await q("update prospects set stage = $2, lost_reason = $3, invalid_reason = $5, owner_id = coalesce(owner_id, $4) where id = $1",
+    [id, stage, stage === "lost" ? reason ?? null : null, me.user_id, invalidReason]);
+  if (["won", "lost", "no_reply", "replied", "meeting", "proposal", "invalid", "no_need"].includes(stage))
     await q("update emails set status = 'cancelled' where prospect_id = $1 and status = 'scheduled'", [id]);
-  if (prev?.stage !== stage) {
+  if (prev?.stage !== stage || (stage === "invalid" && prev?.invalid_reason !== invalidReason)) {
     const k = ({ researched: "researched", meeting: "meeting", proposal: "proposal", won: "won" } as Record<string, string>)[stage];
-    await log(id, me.user_id, k ?? "stage", k ? await points(k) : 0, { from: prev?.stage, to: stage });
+    await log(id, me.user_id, k ?? "stage", k ? await points(k) : 0, { from: prev?.stage, to: stage, ...(invalidReason ? { reason: invalidReason } : {}) });
   }
   back(id);
 }
@@ -524,7 +528,7 @@ export async function testConnection(which: "claude" | "team" | "owner"): Promis
 }
 
 // ---------- Prospects workspace: bulk changes and saved views ----------
-export async function bulkProspects(ids: string[], change: { stage?: Stage; owner?: string | null; claim?: boolean; tag?: string }): Promise<Result<number>> {
+export async function bulkProspects(ids: string[], change: { stage?: Stage; reason?: string; owner?: string | null; claim?: boolean; tag?: string }): Promise<Result<number>> {
   try {
     const me = await getMe();
     if (!ids.length) return { ok: true, data: 0 };
@@ -544,7 +548,8 @@ export async function bulkProspects(ids: string[], change: { stage?: Stage; owne
     }
     if (change.stage) {
       if (!STAGE_KEYS.includes(change.stage)) return { ok: false, error: "Unknown stage" };
-      for (const id of ids) { if (await canEditProspect(me, id)) { await setStageInner(id, change.stage); n++; } }
+      if (change.stage === "invalid" && !INVALID_REASONS.some((x) => x.key === change.reason)) return { ok: false, error: "Pick why they're invalid: wrong details, or the company no longer exists." };
+      for (const id of ids) { if (await canEditProspect(me, id)) { await setStageInner(id, change.stage, change.reason); n++; } }
     }
     if (change.tag) {
       const t = change.tag.trim().toLowerCase().slice(0, 30);
@@ -570,7 +575,7 @@ export async function smartAssign(ids: string[], people: string[], o: { group?: 
       "select id, city, industry, owner_id, fit_class from prospects where id = any($1::uuid[]) and do_not_contact is null order by fit_class desc nulls last, company", [ids]);
     const todo = o.onlyUnassigned ? rows.filter((r) => !r.owner_id) : rows;
     const load = new Map<string, number>(valid.map((u) => [u, 0]));
-    for (const r of await q<{ owner_id: string; n: number }>("select owner_id, count(*)::int n from prospects where owner_id = any($1) and stage not in ('won','lost','no_reply') group by owner_id", [valid])) load.set(r.owner_id, r.n);
+    for (const r of await q<{ owner_id: string; n: number }>("select owner_id, count(*)::int n from prospects where owner_id = any($1) and stage <> all($2::text[]) group by owner_id", [valid, ["won", "lost", "no_reply", ...OUT_OF_FUNNEL]])) load.set(r.owner_id, r.n);
     const lightest = () => [...load.entries()].sort((a, b) => a[1] - b[1])[0][0];
     const plan = new Map<string, string[]>(valid.map((u) => [u, []]));
     const groups = new Map<string, typeof todo>();

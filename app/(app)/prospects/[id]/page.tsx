@@ -15,7 +15,7 @@ import { Composer } from "@/components/composer";
 import { ScheduledEmail } from "@/components/scheduled-email";
 import { TaskCheck } from "@/components/task-check";
 import { ago, dayTime, isArabic } from "@/lib/format";
-import type { Stage } from "@/lib/types";
+import { stageOf, invalidReasonLabel, type Stage } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -74,7 +74,7 @@ export default async function ProspectPage({ params, searchParams }: { params: P
           </div>
         </div>
         {p.is_hero && p.hero_idea && <p className="mt-3 rounded-xl bg-amber-300/10 p-3 text-sm text-amber-100">Hero idea: {p.hero_idea}</p>}
-        <div className="mt-4">{canEdit ? <StagePicker id={id} stage={p.stage as Stage} /> : <p className="muted">Only {p.owner_name} or a lead can move this prospect.</p>}</div>
+        <div className="mt-4">{canEdit ? <StagePicker id={id} stage={p.stage as Stage} invalidReason={p.invalid_reason} /> : <p className="muted">Only {p.owner_name} or a lead can move this prospect.</p>}</div>
         {docsFor.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{docsFor.map((d) => <Link key={d.id} href={`/docs/${d.id}`} className="chip border border-blue/40 py-1 text-xs text-blue hover:border-blue"><FileText size={12} /> {d.number} · {d.status}</Link>)}</div>}
         <div className="mt-3 flex flex-wrap gap-2 text-xs text-zinc-400">
           {(p.emails ?? []).map((e: string) => <span key={e} className="chip bg-raised"><Mail size={12} /> {e}</span>)}
@@ -188,7 +188,7 @@ export default async function ProspectPage({ params, searchParams }: { params: P
                   <Avatar name={a.full_name ?? "System"} color={a.color} size={22} />
                   <div className="min-w-0"><span className="text-zinc-300">{KIND[a.kind] ?? a.kind}</span>{a.points > 0 && <span className="ml-1 text-[11px] text-brand">+{a.points}</span>}
                     {a.meta?.note && <div className="text-xs text-zinc-400">{a.meta.note}</div>}
-                    {a.meta?.to && a.kind === "stage" && <div className="text-xs text-zinc-500">{a.meta.from} → {a.meta.to}</div>}
+                    {a.meta?.to && a.kind === "stage" && <div className="text-xs text-zinc-500">{a.meta.from ? `${stageOf(a.meta.from).label} → ` : ""}{stageOf(a.meta.to).label}{invalidReasonLabel(a.meta.reason) ? ` · ${invalidReasonLabel(a.meta.reason)}` : ""}</div>}
                     <div className="text-[11px] text-zinc-600">{dayTime(a.created_at)}</div></div>
                 </li>
               ))}

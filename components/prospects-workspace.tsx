@@ -7,14 +7,15 @@ import {
   ArrowUpDown, ArrowUp, ArrowDown, ExternalLink, Check, Download, Bookmark, Trash2, CalendarClock, UserRound, Tag, Shuffle, Loader2,
 } from "lucide-react";
 import { Dialog } from "@/components/doc-editor";
-import { STAGES, SERVICES, stageOf, type Stage } from "@/lib/types";
+import { STAGES, SERVICES, stageOf, invalidReasonLabel, type Stage } from "@/lib/types";
 import { StageBadge, Avatar } from "@/components/ui";
 import { Notes } from "@/components/notes";
+import { InvalidReasonChoice } from "@/components/prospect-actions";
 import { bulkProspects, setStage, setNextAction, saveView, deleteView, listNotes, smartAssign, type Note } from "@/app/actions";
 
 export type Row = {
   id: string; company: string; domain: string | null; website: string | null; city: string | null; country: string | null; industry: string | null;
-  stage: Stage; is_hero: boolean; owner_id: string | null; fit_class: number | null; do_not_contact: string | null; source: string; tags: string[];
+  stage: Stage; invalid_reason: string | null; is_hero: boolean; owner_id: string | null; fit_class: number | null; do_not_contact: string | null; source: string; tags: string[];
   services: string[]; has_whatsapp: boolean; n_emails: number; n_phones: number; next_action_at: string | null; last_contacted_at: string | null;
   last_reply_at: string | null; deal_value: number | null; currency: string; created_at: string; updated_at: string; n_notes: number; last_note: string | null; researched: boolean;
 };
@@ -73,6 +74,7 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
   const [limit, setLimit] = useState(100);
   const [msg, setMsg] = useState<string | null>(null);
   const [assign, setAssign] = useState(false);
+  const [askInvalid, setAskInvalid] = useState<{ ids: string[]; bulk: boolean } | null>(null); // Invalid always asks which kind
   const [p, start] = useTransition();
   const searchRef = useRef<HTMLInputElement>(null);
   const byId = useMemo(() => Object.fromEntries(team.map((t) => [t.id, t])), [team]);
@@ -178,13 +180,20 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
       patchRows(ids, patch); setSelected(new Set()); setMsg(`Updated ${r.data} of ${ids.length}.`); router.refresh();
     });
   };
+  const applyStage = useCallback((id: string, stage: Stage, reason?: string) => {
+    const cur = rows.find((r) => r.id === id);
+    if (!cur) return;
+    const prev = { stage: cur.stage, invalid_reason: cur.invalid_reason };
+    patchRows([id], { stage, invalid_reason: stage === "invalid" ? reason ?? null : null });
+    start(async () => { const r = await setStage(id, stage, reason); if (!r.ok) { patchRows([id], prev); setMsg(r.error); } });
+  }, [rows]);
   const moveStage = useCallback((id: string, stage: Stage) => {
     const prev = rows.find((r) => r.id === id)?.stage;
-    if (!prev || prev === stage) return;
-    const reason = stage === "lost" ? prompt("Why was it lost? (optional)") ?? undefined : undefined;
-    patchRows([id], { stage });
-    start(async () => { const r = await setStage(id, stage, reason); if (!r.ok) { patchRows([id], { stage: prev }); setMsg(r.error); } });
-  }, [rows]);
+    if (!prev) return;
+    if (stage === "invalid") return setAskInvalid({ ids: [id], bulk: false }); // also the way to change which kind of invalid it is
+    if (prev === stage) return;
+    applyStage(id, stage, stage === "lost" ? prompt("Why was it lost? (optional)") ?? undefined : undefined);
+  }, [rows, applyStage]);
 
   const exportCsv = () => {
     const list = selected.size ? filtered.filter((r) => selected.has(r.id)) : filtered;
@@ -282,7 +291,7 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
       {selected.size > 0 && (
         <div className="sticky top-2 z-20 mb-3 flex flex-wrap items-center gap-2 rounded-full border border-citron/40 bg-panel/95 px-3 py-2 backdrop-blur">
           <span className="px-1 text-sm">{selected.size} selected</span>
-          <select defaultValue="" disabled={p} onChange={(e) => { if (e.target.value) bulk({ stage: e.target.value as Stage }, { stage: e.target.value as Stage }); e.target.value = ""; }} className="input w-auto rounded-full py-1.5 text-sm">
+          <select defaultValue="" disabled={p} onChange={(e) => { const v = e.target.value as Stage | ""; e.target.value = ""; if (v === "invalid") setAskInvalid({ ids: [...selected], bulk: true }); else if (v) bulk({ stage: v }, { stage: v, invalid_reason: null }); }} className="input w-auto rounded-full py-1.5 text-sm">
             <option value="">Move to stage</option>{STAGES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
           </select>
           {me.lead ? (
@@ -336,7 +345,7 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
                         <div className="flex items-center gap-1.5 font-medium text-mineral">{r.is_hero && <Star size={13} className="shrink-0 fill-citron text-citron" />}<span className="truncate" dir="auto">{r.company}</span>{r.do_not_contact && <span className="chip border border-coral/40 py-0 text-[10px] text-coral">Do not contact</span>}</div>
                         <div className="truncate text-xs text-zinc-500">{[r.domain, r.city, r.industry && label(r.industry)].filter(Boolean).join(" · ")}</div>
                       </td>
-                      <td className="py-3 pr-3"><StageBadge stage={r.stage} /></td>
+                      <td className="py-3 pr-3"><StageCell r={r} /></td>
                       <td className="py-3 pr-3">{o ? <span className="flex items-center gap-2"><Avatar name={o.name} color={o.color} size={22} /><span className="text-zinc-300">{o.name.split(" ")[0]}</span></span> : <span className="text-xs text-zinc-600">Unclaimed</span>}</td>
                       <td className="py-3 pr-3"><Fit n={r.fit_class} /></td>
                       <td className="py-3 pr-3"><Reach r={r} /></td>
@@ -360,8 +369,25 @@ export function ProspectsWorkspace({ rows: initial, team, views: initialViews, m
       {peekRow && <Peek r={peekRow} owner={peekRow.owner_id ? byId[peekRow.owner_id] : undefined} me={me} onClose={() => setPeek(null)} onMove={moveStage}
         onNext={(at) => { patchRows([peekRow.id], { next_action_at: at }); start(async () => { const r = await setNextAction(peekRow.id, at); if (!r.ok) setMsg(r.error); }); }}
         onNote={(n) => patchRows([peekRow.id], { n_notes: peekRow.n_notes + 1, last_note: n.body.slice(0, 140) })} />}
+      {askInvalid && (
+        <Dialog title={askInvalid.ids.length > 1 ? `Why are these ${askInvalid.ids.length} invalid?` : "Why is it invalid?"} onClose={() => setAskInvalid(null)}>
+          <p className="mb-4 text-sm text-zinc-400">Invalid takes {askInvalid.ids.length > 1 ? "them" : "it"} out of outreach and cancels any follow-ups waiting to go. You can move {askInvalid.ids.length > 1 ? "them" : "it"} back to another stage at any time.</p>
+          <InvalidReasonChoice disabled={p} onPick={(reason) => {
+            const a = askInvalid;
+            setAskInvalid(null);
+            if (a.bulk) bulk({ stage: "invalid", reason }, { stage: "invalid", invalid_reason: reason });
+            else applyStage(a.ids[0], "invalid", reason);
+          }} />
+        </Dialog>
+      )}
     </div>
   );
+}
+
+/** The stage badge, with the kind of invalid beside it when that is the stage. */
+function StageCell({ r }: { r: Row }) {
+  const why = r.stage === "invalid" ? invalidReasonLabel(r.invalid_reason) : null;
+  return <span className="inline-flex flex-wrap items-center gap-1.5"><StageBadge stage={r.stage} />{why && <span className="text-[11px] text-zinc-500">{why}</span>}</span>;
 }
 
 function Th({ k, f, set, children }: { k: string; f: F; set: (fn: (x: F) => F) => void; children: React.ReactNode }) {
@@ -448,7 +474,7 @@ function CardItem({ r, owner, onOpen, selected, onSelect }: { r: Row; owner?: Me
         </div>
         <input type="checkbox" checked={selected} onClick={(e) => e.stopPropagation()} onChange={onSelect} aria-label={`Select ${r.company}`} className="mt-1 h-4 w-4 shrink-0 accent-[#e5f06a]" />
       </div>
-      <div className="mb-3 flex flex-wrap items-center gap-2"><StageBadge stage={r.stage} /><Fit n={r.fit_class} /><Reach r={r} /></div>
+      <div className="mb-3 flex flex-wrap items-center gap-2"><StageCell r={r} /><Fit n={r.fit_class} /><Reach r={r} /></div>
       {r.last_note ? <p className="mb-3 line-clamp-2 text-xs text-zinc-400" dir="auto"><StickyNote size={12} className="mr-1 inline" />{r.last_note}</p> : null}
       <div className="flex items-center justify-between text-xs text-zinc-500">
         {owner ? <span className="flex items-center gap-1.5"><Avatar name={owner.name} color={owner.color} size={20} />{owner.name.split(" ")[0]}</span> : <span>Unclaimed</span>}
@@ -481,6 +507,7 @@ function Board({ rows, byId, onOpen, onMove }: { rows: Row[]; byId: Record<strin
                         <div className="truncate text-xs text-zinc-500">{[r.city, r.industry && label(r.industry)].filter(Boolean).join(" · ")}</div></div>
                       {o && <Avatar name={o.name} color={o.color} size={22} />}
                     </div>
+                    {r.stage === "invalid" && invalidReasonLabel(r.invalid_reason) && <div className="mt-1 text-[11px] text-zinc-500">{invalidReasonLabel(r.invalid_reason)}</div>}
                     <div className="mt-2 flex items-center justify-between"><Fit n={r.fit_class} />{r.n_notes > 0 && <span className="flex items-center gap-1 text-xs text-zinc-500"><StickyNote size={12} />{r.n_notes}</span>}</div>
                   </div>
                 );
@@ -526,9 +553,11 @@ function Peek({ r, owner, me, onClose, onMove, onNext, onNote }: { r: Row; owner
           <div className="label mb-2">Stage</div>
           <div className="flex flex-wrap gap-1.5">
             {STAGES.map((s) => (
-              <button key={s.key} disabled={!canEdit} onClick={() => onMove(r.id, s.key)} className={`chip py-1.5 ${r.stage === s.key ? s.tone : "border border-zinc-700 text-zinc-500 hover:text-zinc-200"}`}>{s.label}</button>
+              <button key={s.key} disabled={!canEdit} title={s.hint} onClick={() => onMove(r.id, s.key)} className={`chip py-1.5 ${r.stage === s.key ? s.tone : "border border-zinc-700 text-zinc-500 hover:text-zinc-200"}`}>{s.label}</button>
             ))}
           </div>
+          {r.stage === "invalid" && <p className="mt-2 text-xs text-zinc-500">Marked invalid{invalidReasonLabel(r.invalid_reason) ? `: ${invalidReasonLabel(r.invalid_reason)!.toLowerCase()}` : ""}. Tap Invalid again to change why, or another stage to bring it back.</p>}
+          {r.stage === "no_need" && <p className="mt-2 text-xs text-zinc-500">Doing well already and doesn&apos;t need our services. Tap another stage to bring it back.</p>}
         </div>
 
         <div className="mb-3 flex items-center justify-between"><h3 className="flex items-center gap-2 text-sm font-semibold"><span className="dot text-citron" /> Notes</h3>
